@@ -841,3 +841,270 @@ describe("App (Ticket 03: Save, Open, Save As, Validation & Unsaved-Changes Guar
     });
   });
 });
+
+function mockSerializeInMemory(doc: HostsDocument): string {
+  if (doc.nodes.length === 0) return "";
+  return (
+    doc.nodes
+      .map((node) => {
+        if (node.kind === "blank" || node.kind === "comment") {
+          return node.raw;
+        }
+        const prefix = node.enabled ? "" : "# ";
+        const comment = node.comment?.trim() ? ` # ${node.comment.trim()}` : "";
+        return `${prefix}${node.ip.trim()}\t${node.hostname.trim()}${comment}`;
+      })
+      .join("\r\n") + "\r\n"
+  );
+}
+
+function mockParseRawInMemory(rawText: string): {
+  document: HostsDocument;
+  errors: Array<{ line: number; message: string }>;
+} {
+  const lines = rawText.replace(/\r\n/g, "\n").split("\n");
+  if (lines.length > 0 && lines[lines.length - 1] === "") {
+    lines.pop();
+  }
+  const nodes: HostsDocument["nodes"] = [];
+  const errors: Array<{ line: number; message: string }> = [];
+  let nextId = 1;
+
+  lines.forEach((line, idx) => {
+    const lineNum = idx + 1;
+    if (line.trim() === "") {
+      nodes.push({ kind: "blank", raw: line });
+      return;
+    }
+    const trimmed = line.trimStart();
+    const isCommented = trimmed.startsWith("#");
+    const content = isCommented ? trimmed.slice(1) : trimmed;
+    const hashIdx = content.indexOf("#");
+    const body = hashIdx >= 0 ? content.slice(0, hashIdx) : content;
+    const comment =
+      hashIdx >= 0 ? content.slice(hashIdx + 1).trim() || null : null;
+    const tokens = body.trim().split(/\s+/).filter(Boolean);
+    const ip = tokens[0] ?? "";
+    const hostnames = tokens.slice(1);
+    const validIp =
+      /^(\d{1,3}\.){3}\d{1,3}$/.test(ip) &&
+      ip.split(".").every((part) => Number(part) <= 255);
+    const validHosts =
+      hostnames.length > 0 &&
+      hostnames.every((h) => /^[a-zA-Z0-9.-]+$/.test(h) && !h.startsWith("-"));
+
+    if (isCommented) {
+      if (validIp && validHosts) {
+        for (const hostname of hostnames) {
+          nodes.push({
+            kind: "entry",
+            id: `entry-${nextId++}`,
+            enabled: false,
+            ip,
+            hostname,
+            comment,
+          });
+        }
+      } else {
+        nodes.push({ kind: "comment", raw: line });
+      }
+      return;
+    }
+
+    if (!validIp) {
+      errors.push({ line: lineNum, message: `Invalid IP address '${ip}'.` });
+      nodes.push({ kind: "comment", raw: line });
+      return;
+    }
+    if (hostnames.length === 0) {
+      errors.push({
+        line: lineNum,
+        message: "Missing hostname after IP address.",
+      });
+      nodes.push({ kind: "comment", raw: line });
+      return;
+    }
+    if (!validHosts) {
+      const bad = hostnames.find(
+        (h) => !/^[a-zA-Z0-9.-]+$/.test(h) || h.startsWith("-"),
+      );
+      errors.push({ line: lineNum, message: `Invalid hostname '${bad}'.` });
+      nodes.push({ kind: "comment", raw: line });
+      return;
+    }
+
+    for (const hostname of hostnames) {
+      nodes.push({
+        kind: "entry",
+        id: `entry-${nextId++}`,
+        enabled: true,
+        ip,
+        hostname,
+        comment,
+      });
+    }
+  });
+
+  return { document: { nodes }, errors };
+}
+
+describe("App (Ticket 07: Synchronized Raw Text View)", () => {
+  beforeEach(() => {
+    mockMatchMedia(false);
+    delete document.documentElement.dataset.theme;
+  });
+
+  afterEach(() => {
+    clearMocks();
+  });
+
+  function setupRawViewIPC(saveSpy?: (payload: { path: string; document: HostsDocument }) => void) {
+    mockIPC((cmd, args) => {
+      if (cmd === "load_hosts") {
+        return makeInitialHosts();
+      }
+      if (cmd === "load_settings") {
+        return { theme: "system" };
+      }
+      if (cmd === "serialize_hosts") {
+        const payload = args as { document: HostsDocument };
+        return mockSerializeInMemory(payload.document);
+      }
+      if (cmd === "parse_raw_hosts") {
+        const payload = args as { rawText: string };
+        return mockParseRawInMemory(payload.rawText);
+      }
+      if (cmd === "save_hosts") {
+        const payload = args as { path: string; document: HostsDocument };
+        saveSpy?.(payload);
+        return {
+          path: payload.path,
+          isSystemHosts: true,
+          rawText: mockSerializeInMemory(payload.document),
+        };
+      }
+      return null;
+    });
+  }
+
+  it("switches between Table View and Raw Text View and syncs raw edits back to Table View", async () => {
+    setupRawViewIPC();
+    render(<App />);
+    expect(await screen.findByText("localhost")).toBeInTheDocument();
+
+    // Switch to Raw Text View
+    fireEvent.click(screen.getByRole("button", { name: /raw text view/i }));
+
+    const textarea = (await screen.findByLabelText(
+      /raw hosts file content/i,
+    )) as HTMLTextAreaElement;
+    expect(textarea.value).toBe(
+      "# Header\n127.0.0.1\tlocalhost # loopback\n# 10.0.0.2\tstaging.local # paused\n",
+    );
+    expect(screen.queryByText(/unsaved changes/i)).not.toBeInTheDocument();
+
+    // Edit raw text: uncomment staging.local and add a new entry
+    const edited =
+      "# Header\r\n127.0.0.1\tlocalhost # loopback\r\n10.0.0.2\tstaging.local # resumed\r\n10.0.0.9\tapi.local # new\r\n";
+    fireEvent.change(textarea, { target: { value: edited } });
+    expect(screen.getByText(/unsaved changes/i)).toBeInTheDocument();
+
+    // Switch back to Table View -> reflects updated entries
+    fireEvent.click(screen.getByRole("button", { name: /table view/i }));
+
+    expect(await screen.findByText("api.local")).toBeInTheDocument();
+    expect(screen.getByText("10.0.0.9")).toBeInTheDocument();
+    expect(screen.getByText("resumed")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /toggle staging\.local/i })).toHaveTextContent("Active");
+  });
+
+  it("blocks switching to Table View and blocks Save when Raw Text View has malformed active lines", async () => {
+    const saves: Array<{ path: string; document: HostsDocument }> = [];
+    setupRawViewIPC((payload) => saves.push(payload));
+
+    render(<App />);
+    expect(await screen.findByText("localhost")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: /raw text view/i }));
+    const textarea = (await screen.findByLabelText(
+      /raw hosts file content/i,
+    )) as HTMLTextAreaElement;
+
+    // Introduce malformed active line on line 2
+    fireEvent.change(textarea, {
+      target: {
+        value: "# Header\r\n999.0.0.1\tbad.local\r\n127.0.0.1\tlocalhost\r\n",
+      },
+    });
+
+    // Attempt to switch to Table View -> blocked with line-level error
+    fireEvent.click(screen.getByRole("button", { name: /table view/i }));
+
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent(/line 2/i);
+    expect(alert).toHaveTextContent(/999\.0\.0\.1/i);
+    expect(screen.getByLabelText(/raw hosts file content/i)).toBeInTheDocument();
+
+    // Attempt to Save -> also blocked, no save_hosts IPC call
+    fireEvent.click(screen.getByRole("button", { name: /^save$/i }));
+    await waitFor(() => {
+      expect(screen.getByRole("alert")).toHaveTextContent(/line 2/i);
+    });
+    expect(saves).toHaveLength(0);
+
+    // Fix line 2 -> Save now succeeds and clears dirty state
+    fireEvent.change(textarea, {
+      target: {
+        value: "# Header\r\n10.0.0.7\tgood.local\r\n127.0.0.1\tlocalhost\r\n",
+      },
+    });
+    fireEvent.click(screen.getByRole("button", { name: /^save$/i }));
+
+    await waitFor(() => {
+      expect(saves).toHaveLength(1);
+    });
+    expect(screen.queryByText(/unsaved changes/i)).not.toBeInTheDocument();
+  });
+
+  it("records Raw Text View edits as a single reversible Undo/Redo step across view switches", async () => {
+    setupRawViewIPC();
+    render(<App />);
+    expect(await screen.findByText("localhost")).toBeInTheDocument();
+
+    // Switch to Raw Text View, add an entry, switch back to Table View
+    fireEvent.click(screen.getByRole("button", { name: /raw text view/i }));
+    const textarea = (await screen.findByLabelText(
+      /raw hosts file content/i,
+    )) as HTMLTextAreaElement;
+
+    fireEvent.change(textarea, {
+      target: {
+        value:
+          "# Header\r\n127.0.0.1\tlocalhost # loopback\r\n# 10.0.0.2\tstaging.local # paused\r\n10.0.0.77\traw-added.local\r\n",
+      },
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: /table view/i }));
+    expect(await screen.findByText("raw-added.local")).toBeInTheDocument();
+
+    // Undo in Table View reverts the raw edit in one step
+    fireEvent.click(screen.getByRole("button", { name: /^undo$/i }));
+    expect(screen.queryByText("raw-added.local")).not.toBeInTheDocument();
+    expect(screen.queryByText(/unsaved changes/i)).not.toBeInTheDocument();
+
+    // Switch to Raw Text View and Redo -> raw text updates to include raw-added.local
+    fireEvent.click(screen.getByRole("button", { name: /raw text view/i }));
+    const textareaAfterUndo = (await screen.findByLabelText(
+      /raw hosts file content/i,
+    )) as HTMLTextAreaElement;
+    expect(textareaAfterUndo.value).not.toContain("raw-added.local");
+
+    fireEvent.click(screen.getByRole("button", { name: /^redo$/i }));
+    await waitFor(() => {
+      expect(
+        (screen.getByLabelText(/raw hosts file content/i) as HTMLTextAreaElement)
+          .value,
+      ).toContain("raw-added.local");
+    });
+  });
+});

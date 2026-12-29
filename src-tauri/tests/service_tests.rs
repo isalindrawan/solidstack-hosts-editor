@@ -605,3 +605,82 @@ fn save_hosts_supports_save_as_to_new_path_and_reopening_it() {
         Some((true, "10.10.0.5", "custom.env.local", Some("exported")))
     );
 }
+
+#[test]
+fn serialize_and_parse_raw_hosts_round_trip_preserves_structure() {
+    let dir = TempDir::new("raw-roundtrip");
+    let hosts_path = dir.path().join("hosts");
+    let initial = concat!(
+        "# Header comment\r\n",
+        "\r\n",
+        "127.0.0.1\tlocalhost # loopback\r\n",
+        "# 10.0.0.5\tstaging.local # paused\r\n",
+        "::1\tlocalhost\r\n",
+    );
+    fs::write(&hosts_path, initial).unwrap();
+
+    let service = AppService::new(hosts_path, dir.path().join("appdata"));
+    let loaded = service.load_hosts(None).expect("load hosts");
+
+    let serialized = service.serialize_hosts(&loaded.document);
+    assert_eq!(serialized, initial);
+
+    let edited_raw = concat!(
+        "# Header comment\r\n",
+        "\r\n",
+        "127.0.0.1\tlocalhost # loopback\r\n",
+        "10.0.0.5\tstaging.local # now active\r\n",
+        "192.168.1.20\tapp.local web.local # split\r\n",
+    );
+    let parsed = service.parse_raw_hosts(edited_raw);
+
+    assert!(parsed.errors.is_empty(), "expected no errors, got {:?}", parsed.errors);
+    assert_eq!(parsed.document.nodes.len(), 6);
+    assert!(matches!(
+        &parsed.document.nodes[0],
+        HostsNode::Comment { raw } if raw == "# Header comment"
+    ));
+    assert!(matches!(&parsed.document.nodes[1], HostsNode::Blank { raw } if raw.is_empty()));
+    assert_eq!(
+        entry_tuple(&parsed.document.nodes[2]),
+        Some((true, "127.0.0.1", "localhost", Some("loopback")))
+    );
+    assert_eq!(
+        entry_tuple(&parsed.document.nodes[3]),
+        Some((true, "10.0.0.5", "staging.local", Some("now active")))
+    );
+    assert_eq!(
+        entry_tuple(&parsed.document.nodes[4]),
+        Some((true, "192.168.1.20", "app.local", Some("split")))
+    );
+    assert_eq!(
+        entry_tuple(&parsed.document.nodes[5]),
+        Some((true, "192.168.1.20", "web.local", Some("split")))
+    );
+}
+
+#[test]
+fn parse_raw_hosts_reports_line_level_errors_for_malformed_active_lines_only() {
+    let dir = TempDir::new("raw-errors");
+    let service = AppService::new(dir.path().join("hosts"), dir.path().join("appdata"));
+
+    let raw = concat!(
+        "# Prose comment with 999.999.999.999 is not an error\r\n",
+        "\r\n",
+        "127.0.0.1\tlocalhost\r\n",
+        "999.0.0.1\tbad-ip.local\r\n",
+        "10.0.0.1\r\n",
+        "10.0.0.2\tbad_host!.local\r\n",
+        "# 10.0.0.3\tdisabled-valid.local\r\n",
+    );
+
+    let parsed = service.parse_raw_hosts(raw);
+
+    assert_eq!(parsed.errors.len(), 3);
+    assert_eq!(parsed.errors[0].line, 4);
+    assert!(parsed.errors[0].message.contains("999.0.0.1"));
+    assert_eq!(parsed.errors[1].line, 5);
+    assert!(parsed.errors[1].message.to_lowercase().contains("hostname"));
+    assert_eq!(parsed.errors[2].line, 6);
+    assert!(parsed.errors[2].message.contains("bad_host!.local"));
+}

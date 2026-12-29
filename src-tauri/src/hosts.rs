@@ -57,6 +57,20 @@ pub struct ValidationError {
     pub message: String,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct RawSyntaxError {
+    pub line: usize,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ParseRawResult {
+    pub document: HostsDocument,
+    pub errors: Vec<RawSyntaxError>,
+}
+
 pub fn validate_document(document: &HostsDocument) -> Vec<ValidationError> {
     let mut errors = Vec::new();
 
@@ -239,11 +253,18 @@ fn next_entry_id(nodes: &[HostsNode]) -> String {
 }
 
 pub fn parse_hosts(raw_text: &str) -> HostsDocument {
+    parse_raw_hosts(raw_text).document
+}
+
+pub fn parse_raw_hosts(raw_text: &str) -> ParseRawResult {
     let text = raw_text.strip_prefix('\u{feff}').unwrap_or(raw_text);
     let mut nodes = Vec::new();
+    let mut errors = Vec::new();
     let mut next_id: usize = 1;
 
-    for line in text.lines() {
+    for (idx, line) in text.lines().enumerate() {
+        let line_number = idx + 1;
+
         if line.trim().is_empty() {
             nodes.push(HostsNode::Blank {
                 raw: line.to_string(),
@@ -253,7 +274,7 @@ pub fn parse_hosts(raw_text: &str) -> HostsDocument {
 
         let trimmed_start = line.trim_start();
         if let Some(after_hash) = trimmed_start.strip_prefix('#') {
-            if let Some(entries) = parse_entry_line(after_hash, false, &mut next_id) {
+            if let Ok(entries) = parse_entry_line(after_hash, false, &mut next_id) {
                 nodes.extend(entries.into_iter().map(HostsNode::Entry));
             } else {
                 nodes.push(HostsNode::Comment {
@@ -263,19 +284,31 @@ pub fn parse_hosts(raw_text: &str) -> HostsDocument {
             continue;
         }
 
-        if let Some(entries) = parse_entry_line(trimmed_start, true, &mut next_id) {
-            nodes.extend(entries.into_iter().map(HostsNode::Entry));
-        } else {
-            nodes.push(HostsNode::Comment {
-                raw: line.to_string(),
-            });
+        match parse_entry_line(trimmed_start, true, &mut next_id) {
+            Ok(entries) => nodes.extend(entries.into_iter().map(HostsNode::Entry)),
+            Err(message) => {
+                errors.push(RawSyntaxError {
+                    line: line_number,
+                    message,
+                });
+                nodes.push(HostsNode::Comment {
+                    raw: line.to_string(),
+                });
+            }
         }
     }
 
-    HostsDocument { nodes }
+    ParseRawResult {
+        document: HostsDocument { nodes },
+        errors,
+    }
 }
 
-fn parse_entry_line(content: &str, enabled: bool, next_id: &mut usize) -> Option<Vec<HostEntry>> {
+fn parse_entry_line(
+    content: &str,
+    enabled: bool,
+    next_id: &mut usize,
+) -> Result<Vec<HostEntry>, String> {
     let (body, comment) = match content.split_once('#') {
         Some((b, c)) => {
             let trimmed = c.trim();
@@ -290,12 +323,19 @@ fn parse_entry_line(content: &str, enabled: bool, next_id: &mut usize) -> Option
     };
 
     let mut tokens = body.split_whitespace();
-    let ip_token = tokens.next()?;
-    ip_token.parse::<IpAddr>().ok()?;
+    let Some(ip_token) = tokens.next() else {
+        return Err("Missing IP address.".to_string());
+    };
+    if ip_token.parse::<IpAddr>().is_err() {
+        return Err(format!("Invalid IP address '{}'.", ip_token));
+    }
 
     let hostnames: Vec<&str> = tokens.collect();
-    if hostnames.is_empty() || !hostnames.iter().all(|h| is_valid_hostname(h)) {
-        return None;
+    if hostnames.is_empty() {
+        return Err("Missing hostname after IP address.".to_string());
+    }
+    if let Some(invalid_host) = hostnames.iter().find(|h| !is_valid_hostname(h)) {
+        return Err(format!("Invalid hostname '{}'.", invalid_host));
     }
 
     let entries = hostnames
@@ -313,7 +353,7 @@ fn parse_entry_line(content: &str, enabled: bool, next_id: &mut usize) -> Option
         })
         .collect();
 
-    Some(entries)
+    Ok(entries)
 }
 
 pub fn is_valid_hostname(hostname: &str) -> bool {

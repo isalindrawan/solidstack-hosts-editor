@@ -2,7 +2,7 @@ pub mod hosts;
 pub mod service;
 pub mod settings;
 
-use crate::hosts::{HostsDocument, UpsertResult};
+use crate::hosts::{HostsDocument, ParseRawResult, UpsertResult};
 use crate::service::{AppService, LoadedHosts, SaveError, SavedHosts};
 use crate::settings::AppSettings;
 use std::path::PathBuf;
@@ -20,6 +20,16 @@ fn save_hosts(
     state: State<'_, AppService>,
 ) -> Result<SavedHosts, SaveError> {
     state.save_hosts(PathBuf::from(path), &document)
+}
+
+#[tauri::command]
+fn serialize_hosts(document: HostsDocument, state: State<'_, AppService>) -> String {
+    state.serialize_hosts(&document)
+}
+
+#[tauri::command]
+fn parse_raw_hosts(raw_text: String, state: State<'_, AppService>) -> ParseRawResult {
+    state.parse_raw_hosts(&raw_text)
 }
 
 #[tauri::command]
@@ -55,6 +65,8 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             load_hosts,
             save_hosts,
+            serialize_hosts,
+            parse_raw_hosts,
             upsert_host_entry,
             load_settings,
             save_settings
