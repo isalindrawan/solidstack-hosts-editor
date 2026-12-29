@@ -37,3 +37,21 @@ export interface UpsertResult {
   action: UpsertAction;
   removedDuplicates: number;
 }
+
+export interface SavedHosts {
+  path: string;
+  isSystemHosts: boolean;
+  rawText: string;
+}
+
+export type ValidationField = "ip" | "hostname";
+
+export interface ValidationError {
+  entryId: string;
+  field: ValidationField;
+  message: string;
+}
+
+export type SaveError =
+  | { kind: "validation"; errors: ValidationError[] }
+  | { kind: "io"; message: string };

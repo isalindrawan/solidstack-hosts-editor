@@ -1,5 +1,6 @@
 import { render, screen, fireEvent, waitFor, within } from "@testing-library/react";
-import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
+import { clearMocks, mockIPC, mockWindows } from "@tauri-apps/api/mocks";
+import { emit } from "@tauri-apps/api/event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import App from "./App";
 import type { HostEntry, HostsDocument, LoadedHosts } from "./types";
@@ -493,5 +494,350 @@ describe("App (Ticket 02: Core Entry Editing, Upsert & Undo/Redo)", () => {
     expect(redoBtn).toBeEnabled();
     fireEvent.click(screen.getByRole("button", { name: /toggle staging\.local/i }));
     expect(redoBtn).toBeDisabled();
+  });
+});
+
+const CUSTOM_HOSTS_PATH = "D:\\profiles\\dev-hosts";
+
+describe("App (Ticket 03: Save, Open, Save As, Validation & Unsaved-Changes Guard)", () => {
+  beforeEach(() => {
+    mockMatchMedia(false);
+    delete document.documentElement.dataset.theme;
+  });
+
+  afterEach(() => {
+    clearMocks();
+  });
+
+  it("saves the draft via toolbar Save and Ctrl+S, clearing the unsaved-changes indicator", async () => {
+    const saveCalls: Array<{ path: string; document: HostsDocument }> = [];
+
+    mockIPC((cmd, args) => {
+      if (cmd === "load_hosts") {
+        return makeInitialHosts();
+      }
+      if (cmd === "load_settings") {
+        return { theme: "system" };
+      }
+      if (cmd === "save_hosts") {
+        const payload = args as { path: string; document: HostsDocument };
+        saveCalls.push(payload);
+        return {
+          path: payload.path,
+          isSystemHosts: payload.path === SYSTEM_HOSTS_PATH,
+          rawText: "",
+        };
+      }
+      return null;
+    });
+
+    render(<App />);
+    expect(await screen.findByText("localhost")).toBeInTheDocument();
+
+    // Make an edit -> dirty
+    fireEvent.click(screen.getByRole("button", { name: /toggle localhost/i }));
+    expect(screen.getByText(/unsaved changes/i)).toBeInTheDocument();
+
+    // Click Save button
+    fireEvent.click(screen.getByRole("button", { name: /^save$/i }));
+
+    await waitFor(() => {
+      expect(saveCalls).toHaveLength(1);
+    });
+    expect(saveCalls[0].path).toBe(SYSTEM_HOSTS_PATH);
+    expect(screen.queryByText(/unsaved changes/i)).not.toBeInTheDocument();
+
+    // Make another edit and save via Ctrl+S
+    fireEvent.click(screen.getByRole("button", { name: /toggle localhost/i }));
+    expect(screen.getByText(/unsaved changes/i)).toBeInTheDocument();
+
+    fireEvent.keyDown(window, { key: "s", ctrlKey: true });
+
+    await waitFor(() => {
+      expect(saveCalls).toHaveLength(2);
+    });
+    expect(screen.queryByText(/unsaved changes/i)).not.toBeInTheDocument();
+  });
+
+  it("displays per-entry validation errors and blocks Save when backend rejects invalid entries", async () => {
+    let attempt = 0;
+
+    mockIPC((cmd, args) => {
+      if (cmd === "load_hosts") {
+        return makeInitialHosts();
+      }
+      if (cmd === "load_settings") {
+        return { theme: "system" };
+      }
+      if (cmd === "save_hosts") {
+        attempt += 1;
+        if (attempt === 1) {
+          throw {
+            kind: "validation",
+            errors: [
+              {
+                entryId: "entry-1",
+                field: "ip",
+                message: "Invalid IP address '999.0.0.1'.",
+              },
+            ],
+          };
+        }
+        const payload = args as { path: string; document: HostsDocument };
+        return {
+          path: payload.path,
+          isSystemHosts: true,
+          rawText: "",
+        };
+      }
+      return null;
+    });
+
+    render(<App />);
+    expect(await screen.findByText("localhost")).toBeInTheDocument();
+
+    // Edit localhost to have an invalid IP
+    fireEvent.click(screen.getByRole("button", { name: /edit localhost/i }));
+    fireEvent.change(screen.getByLabelText(/edit ip address/i), {
+      target: { value: "999.0.0.1" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: /save changes/i }));
+
+    // Try to Save -> blocked with validation error banner and row error
+    fireEvent.click(screen.getByRole("button", { name: /^save$/i }));
+
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent(/invalid ip address '999\.0\.0\.1'/i);
+    expect(screen.getByText(/unsaved changes/i)).toBeInTheDocument();
+
+    // Row for entry-1 is marked invalid
+    const invalidRow = screen.getByText("localhost").closest("tr");
+    expect(invalidRow).toHaveAttribute("aria-invalid", "true");
+
+    // Fix the IP -> validation error clears and next Save succeeds
+    fireEvent.click(screen.getByRole("button", { name: /edit localhost/i }));
+    fireEvent.change(screen.getByLabelText(/edit ip address/i), {
+      target: { value: "127.0.0.2" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: /save changes/i }));
+
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /^save$/i }));
+
+    await waitFor(() => {
+      expect(screen.queryByText(/unsaved changes/i)).not.toBeInTheDocument();
+    });
+  });
+
+  it("opens another hosts file via Open dialog and saves to a new path via Save As", async () => {
+    const saveCalls: Array<{ path: string; document: HostsDocument }> = [];
+
+    mockIPC((cmd, args) => {
+      if (cmd === "load_hosts") {
+        const payload = args as { path?: string } | undefined;
+        if (payload?.path === CUSTOM_HOSTS_PATH) {
+          return {
+            path: CUSTOM_HOSTS_PATH,
+            isSystemHosts: false,
+            rawText: "10.0.0.42\tcustom.local\r\n",
+            document: {
+              nodes: [
+                {
+                  kind: "entry",
+                  id: "entry-1",
+                  enabled: true,
+                  ip: "10.0.0.42",
+                  hostname: "custom.local",
+                  comment: null,
+                },
+              ],
+            },
+          };
+        }
+        return makeInitialHosts();
+      }
+      if (cmd === "load_settings") {
+        return { theme: "system" };
+      }
+      if (cmd === "plugin:dialog|open") {
+        return CUSTOM_HOSTS_PATH;
+      }
+      if (cmd === "plugin:dialog|save") {
+        return "D:\\profiles\\exported-hosts";
+      }
+      if (cmd === "save_hosts") {
+        const payload = args as { path: string; document: HostsDocument };
+        saveCalls.push(payload);
+        return {
+          path: payload.path,
+          isSystemHosts: false,
+          rawText: "",
+        };
+      }
+      return null;
+    });
+
+    render(<App />);
+    expect(await screen.findByText(SYSTEM_HOSTS_PATH)).toBeInTheDocument();
+
+    // Open another file
+    fireEvent.click(screen.getByRole("button", { name: /^open$/i }));
+
+    expect(await screen.findByText(CUSTOM_HOSTS_PATH)).toBeInTheDocument();
+    expect(screen.getByText("custom.local")).toBeInTheDocument();
+    expect(screen.queryByText("localhost")).not.toBeInTheDocument();
+
+    // Edit entry, then Save As
+    fireEvent.click(screen.getByRole("button", { name: /toggle custom\.local/i }));
+    expect(screen.getByText(/unsaved changes/i)).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: /^save as$/i }));
+
+    expect(await screen.findByText("D:\\profiles\\exported-hosts")).toBeInTheDocument();
+    expect(saveCalls).toHaveLength(1);
+    expect(saveCalls[0].path).toBe("D:\\profiles\\exported-hosts");
+    expect(screen.queryByText(/unsaved changes/i)).not.toBeInTheDocument();
+  });
+
+  it("prompts Save / Discard / Cancel when opening another file with unsaved changes", async () => {
+    let openDialogCount = 0;
+    let saveCount = 0;
+
+    mockIPC((cmd, args) => {
+      if (cmd === "load_hosts") {
+        const payload = args as { path?: string } | undefined;
+        if (payload?.path === CUSTOM_HOSTS_PATH) {
+          return {
+            path: CUSTOM_HOSTS_PATH,
+            isSystemHosts: false,
+            rawText: "",
+            document: {
+              nodes: [
+                {
+                  kind: "entry",
+                  id: "entry-1",
+                  enabled: true,
+                  ip: "10.0.0.88",
+                  hostname: "opened.local",
+                  comment: null,
+                },
+              ],
+            },
+          };
+        }
+        return makeInitialHosts();
+      }
+      if (cmd === "load_settings") {
+        return { theme: "system" };
+      }
+      if (cmd === "plugin:dialog|open") {
+        openDialogCount += 1;
+        return CUSTOM_HOSTS_PATH;
+      }
+      if (cmd === "save_hosts") {
+        saveCount += 1;
+        const payload = args as { path: string };
+        return {
+          path: payload.path,
+          isSystemHosts: true,
+          rawText: "",
+        };
+      }
+      return null;
+    });
+
+    render(<App />);
+    expect(await screen.findByText("localhost")).toBeInTheDocument();
+
+    // Dirty the draft
+    fireEvent.click(screen.getByRole("button", { name: /toggle localhost/i }));
+
+    // Attempt Open -> confirmation dialog appears; choose Cancel
+    fireEvent.click(screen.getByRole("button", { name: /^open$/i }));
+    const cancelDialog = screen.getByRole("dialog", { name: /unsaved changes/i });
+    fireEvent.click(within(cancelDialog).getByRole("button", { name: /^cancel$/i }));
+
+    expect(screen.queryByRole("dialog", { name: /unsaved changes/i })).not.toBeInTheDocument();
+    expect(openDialogCount).toBe(0);
+    expect(screen.getByText("localhost")).toBeInTheDocument();
+
+    // Attempt Open again -> choose Save -> saves then opens new file
+    fireEvent.click(screen.getByRole("button", { name: /^open$/i }));
+    const saveDialog = screen.getByRole("dialog", { name: /unsaved changes/i });
+    fireEvent.click(within(saveDialog).getByRole("button", { name: /^save$/i }));
+
+    expect(await screen.findByText("opened.local")).toBeInTheDocument();
+    expect(saveCount).toBe(1);
+    expect(openDialogCount).toBe(1);
+
+    // Dirty new file, attempt Open -> choose Discard -> opens without saving
+    fireEvent.click(screen.getByRole("button", { name: /toggle opened\.local/i }));
+    fireEvent.click(screen.getByRole("button", { name: /^open$/i }));
+    const discardDialog = screen.getByRole("dialog", { name: /unsaved changes/i });
+    fireEvent.click(within(discardDialog).getByRole("button", { name: /^discard$/i }));
+
+    await waitFor(() => {
+      expect(openDialogCount).toBe(2);
+    });
+    expect(saveCount).toBe(1);
+  });
+
+  it("guards window close when unsaved changes exist and supports Cancel, Save, and Discard", async () => {
+    let destroyCount = 0;
+    let saveCount = 0;
+
+    mockWindows("main");
+    mockIPC(
+      (cmd, args) => {
+        if (cmd === "load_hosts") {
+          return makeInitialHosts();
+        }
+        if (cmd === "load_settings") {
+          return { theme: "system" };
+        }
+        if (cmd === "save_hosts") {
+          saveCount += 1;
+          const payload = args as { path: string };
+          return {
+            path: payload.path,
+            isSystemHosts: true,
+            rawText: "",
+          };
+        }
+        if (cmd === "plugin:window|destroy") {
+          destroyCount += 1;
+          return null;
+        }
+        return null;
+      },
+      { shouldMockEvents: true },
+    );
+
+    render(<App />);
+    expect(await screen.findByText("localhost")).toBeInTheDocument();
+
+    // Dirty the draft
+    fireEvent.click(screen.getByRole("button", { name: /toggle localhost/i }));
+
+    // Trigger close request -> blocked, confirmation dialog shown
+    await emit("tauri://close-requested");
+
+    const dialog = await screen.findByRole("dialog", { name: /unsaved changes/i });
+    expect(destroyCount).toBe(0);
+
+    // Cancel keeps window open
+    fireEvent.click(within(dialog).getByRole("button", { name: /^cancel$/i }));
+    expect(screen.queryByRole("dialog", { name: /unsaved changes/i })).not.toBeInTheDocument();
+    expect(destroyCount).toBe(0);
+
+    // Trigger close again -> Save saves and destroys window
+    await emit("tauri://close-requested");
+    const dialog2 = await screen.findByRole("dialog", { name: /unsaved changes/i });
+    fireEvent.click(within(dialog2).getByRole("button", { name: /^save$/i }));
+
+    await waitFor(() => {
+      expect(saveCount).toBe(1);
+      expect(destroyCount).toBe(1);
+    });
   });
 });

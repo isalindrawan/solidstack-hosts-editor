@@ -1,8 +1,15 @@
-use crate::hosts::{parse_hosts, upsert_entry, HostsDocument, UpsertResult};
+use crate::hosts::{
+    parse_hosts, serialize_hosts, upsert_entry, validate_document, HostsDocument, UpsertResult,
+    ValidationError,
+};
 use crate::settings::AppSettings;
 use serde::{Deserialize, Serialize};
-use std::fs;
+use std::fs::{self, File};
+use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+static TEMP_FILE_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -11,6 +18,21 @@ pub struct LoadedHosts {
     pub is_system_hosts: bool,
     pub document: HostsDocument,
     pub raw_text: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct SavedHosts {
+    pub path: String,
+    pub is_system_hosts: bool,
+    pub raw_text: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum SaveError {
+    Validation { errors: Vec<ValidationError> },
+    Io { message: String },
 }
 
 #[derive(Debug, Clone)]
@@ -56,6 +78,28 @@ impl AppService {
         })
     }
 
+    pub fn save_hosts(
+        &self,
+        path: PathBuf,
+        document: &HostsDocument,
+    ) -> Result<SavedHosts, SaveError> {
+        let errors = validate_document(document);
+        if !errors.is_empty() {
+            return Err(SaveError::Validation { errors });
+        }
+
+        let raw_text = serialize_hosts(document);
+        write_file_safely(&path, raw_text.as_bytes()).map_err(|e| SaveError::Io {
+            message: format!("Failed to save hosts file '{}': {}", path.display(), e),
+        })?;
+
+        Ok(SavedHosts {
+            path: path.to_string_lossy().into_owned(),
+            is_system_hosts: paths_match(&path, &self.system_hosts_path),
+            raw_text,
+        })
+    }
+
     pub fn upsert_host_entry(
         &self,
         document: HostsDocument,
@@ -89,6 +133,33 @@ impl AppService {
     fn settings_path(&self) -> PathBuf {
         self.app_data_dir.join("settings.json")
     }
+}
+
+fn write_file_safely(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    if let Some(parent) = path.parent() {
+        let temp_name = format!(
+            ".hosts.tmp-{}-{}",
+            std::process::id(),
+            TEMP_FILE_COUNTER.fetch_add(1, Ordering::Relaxed)
+        );
+        let temp_path = parent.join(temp_name);
+
+        let atomic_attempt = (|| -> std::io::Result<()> {
+            let mut file = File::create(&temp_path)?;
+            file.write_all(bytes)?;
+            file.sync_all()?;
+            drop(file);
+            fs::rename(&temp_path, path)
+        })();
+
+        if atomic_attempt.is_ok() {
+            return Ok(());
+        }
+
+        let _ = fs::remove_file(&temp_path);
+    }
+
+    fs::write(path, bytes)
 }
 
 fn paths_match(a: &Path, b: &Path) -> bool {

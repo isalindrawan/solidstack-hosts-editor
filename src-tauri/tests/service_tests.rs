@@ -1,5 +1,5 @@
-use host_editor_lib::hosts::{HostEntry, HostsNode, UpsertAction};
-use host_editor_lib::service::AppService;
+use host_editor_lib::hosts::{HostEntry, HostsNode, UpsertAction, ValidationField};
+use host_editor_lib::service::{AppService, SaveError};
 use host_editor_lib::settings::{AppSettings, ThemePreference};
 use std::fs;
 use std::path::PathBuf;
@@ -465,4 +465,143 @@ fn upsert_rejects_blank_ip_or_hostname() {
             None,
         )
         .is_err());
+}
+
+#[test]
+fn save_hosts_preserves_comments_blank_lines_inline_comments_order_and_crlf() {
+    let dir = TempDir::new("save-roundtrip");
+    let hosts_path = dir.path().join("hosts");
+    let initial = concat!(
+        "# Copyright (c) 1993-2009 Microsoft Corp.\n",
+        "\n",
+        "127.0.0.1   localhost # loopback\n",
+        "::1 localhost\n",
+        "# 10.0.0.5   staging.local # temporarily off\n",
+        "# 10.0.0.6   quiet.local\n",
+        "# Trailing prose comment\n",
+    );
+    fs::write(&hosts_path, initial).unwrap();
+
+    let service = AppService::new(hosts_path.clone(), dir.path().join("appdata"));
+    let loaded = service.load_hosts(None).expect("load hosts");
+
+    let saved = service
+        .save_hosts(hosts_path.clone(), &loaded.document)
+        .expect("save hosts");
+
+    assert!(saved.is_system_hosts);
+    assert_eq!(saved.path, hosts_path.to_string_lossy());
+
+    let expected = concat!(
+        "# Copyright (c) 1993-2009 Microsoft Corp.\r\n",
+        "\r\n",
+        "127.0.0.1\tlocalhost # loopback\r\n",
+        "::1\tlocalhost\r\n",
+        "# 10.0.0.5\tstaging.local # temporarily off\r\n",
+        "# 10.0.0.6\tquiet.local\r\n",
+        "# Trailing prose comment\r\n",
+    );
+    assert_eq!(saved.raw_text, expected);
+
+    let on_disk = fs::read_to_string(&hosts_path).expect("read saved hosts");
+    assert_eq!(on_disk, expected);
+}
+
+#[test]
+fn save_hosts_blocks_invalid_ip_and_hostname_for_active_and_disabled_entries() {
+    let dir = TempDir::new("save-validation");
+    let hosts_path = dir.path().join("hosts");
+    let original = concat!(
+        "127.0.0.1\tlocalhost\r\n",
+        "# 10.0.0.5\tstaging.local\r\n",
+        "192.168.1.10\tapi.local\r\n",
+    );
+    fs::write(&hosts_path, original).unwrap();
+
+    let service = AppService::new(hosts_path.clone(), dir.path().join("appdata"));
+    let mut loaded = service.load_hosts(None).expect("load hosts");
+
+    // Corrupt active entry IP, disabled entry hostname, and third entry's IP + hostname
+    if let HostsNode::Entry(ref mut e) = loaded.document.nodes[0] {
+        e.ip = "999.999.1.1".to_string();
+    }
+    if let HostsNode::Entry(ref mut e) = loaded.document.nodes[1] {
+        e.hostname = "bad_host!.local".to_string();
+    }
+    if let HostsNode::Entry(ref mut e) = loaded.document.nodes[2] {
+        e.ip = "".to_string();
+        e.hostname = "-leading-dash.local".to_string();
+    }
+
+    let err = service
+        .save_hosts(hosts_path.clone(), &loaded.document)
+        .expect_err("expected validation failure");
+
+    match err {
+        SaveError::Validation { errors } => {
+            assert_eq!(errors.len(), 4);
+            assert!(errors
+                .iter()
+                .any(|e| e.entry_id == "entry-1" && e.field == ValidationField::Ip));
+            assert!(errors
+                .iter()
+                .any(|e| e.entry_id == "entry-2" && e.field == ValidationField::Hostname));
+            assert!(errors
+                .iter()
+                .any(|e| e.entry_id == "entry-3" && e.field == ValidationField::Ip));
+            assert!(errors
+                .iter()
+                .any(|e| e.entry_id == "entry-3" && e.field == ValidationField::Hostname));
+        }
+        other => panic!("expected SaveError::Validation, got {:?}", other),
+    }
+
+    // File on disk must remain untouched
+    let on_disk = fs::read_to_string(&hosts_path).expect("read original hosts");
+    assert_eq!(on_disk, original);
+}
+
+#[test]
+fn save_hosts_supports_save_as_to_new_path_and_reopening_it() {
+    let dir = TempDir::new("save-as-open");
+    let sys_hosts = dir.path().join("system_hosts");
+    let export_hosts = dir.path().join("exported_hosts");
+    fs::write(&sys_hosts, "127.0.0.1\tlocalhost # main\r\n").unwrap();
+
+    let service = AppService::new(sys_hosts.clone(), dir.path().join("appdata"));
+    let loaded = service.load_hosts(None).expect("load system hosts");
+    let upserted = service
+        .upsert_host_entry(
+            loaded.document,
+            "10.10.0.5".to_string(),
+            "custom.env.local".to_string(),
+            Some("exported".to_string()),
+        )
+        .expect("upsert");
+
+    let saved = service
+        .save_hosts(export_hosts.clone(), &upserted.document)
+        .expect("save as new file");
+
+    assert!(!saved.is_system_hosts);
+    assert_eq!(saved.path, export_hosts.to_string_lossy());
+    assert!(export_hosts.exists());
+
+    // Original system hosts file untouched
+    assert_eq!(
+        fs::read_to_string(&sys_hosts).unwrap(),
+        "127.0.0.1\tlocalhost # main\r\n"
+    );
+
+    // Reopen the exported file
+    let reopened = service
+        .load_hosts(Some(export_hosts.clone()))
+        .expect("open exported hosts");
+    assert!(!reopened.is_system_hosts);
+    assert_eq!(reopened.path, export_hosts.to_string_lossy());
+    assert_eq!(reopened.document.nodes.len(), 2);
+    assert_eq!(
+        entry_tuple(&reopened.document.nodes[1]),
+        Some((true, "10.10.0.5", "custom.env.local", Some("exported")))
+    );
 }
