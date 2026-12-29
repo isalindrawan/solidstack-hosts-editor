@@ -924,29 +924,24 @@ describe("App (Ticket 05: Search, Quick Filters & Multi-Select Bulk Actions)", (
 
     const searchInput = screen.getByRole("searchbox", { name: /search/i });
 
-    // Match by IP
     fireEvent.change(searchInput, { target: { value: "10.0.0.20" } });
-    expect(screen.getAllByRole("row")).toHaveLength(2); // header + 1 row
+    expect(screen.getAllByRole("row")).toHaveLength(2);
     expect(screen.getByText("API.EXAMPLE.COM")).toBeInTheDocument();
     expect(screen.queryByText("localhost")).not.toBeInTheDocument();
 
-    // Match by hostname (case-insensitive)
     fireEvent.change(searchInput, { target: { value: "api.example" } });
-    expect(screen.getAllByRole("row")).toHaveLength(3); // header + 2 rows
+    expect(screen.getAllByRole("row")).toHaveLength(3);
     expect(screen.getByText("api.example.com")).toBeInTheDocument();
     expect(screen.getByText("API.EXAMPLE.COM")).toBeInTheDocument();
 
-    // Match by inline comment (case-insensitive)
     fireEvent.change(searchInput, { target: { value: "EDGE CACHE" } });
     expect(screen.getAllByRole("row")).toHaveLength(2);
     expect(screen.getByText("edge cache")).toBeInTheDocument();
 
-    // No matches shows empty filter state without hiding search input
     fireEvent.change(searchInput, { target: { value: "nonexistent-xyz" } });
     expect(screen.getByText(/no host entries match/i)).toBeInTheDocument();
     expect(searchInput).toBeInTheDocument();
 
-    // Clearing search restores all 5 rows
     fireEvent.change(searchInput, { target: { value: "" } });
     expect(screen.getAllByRole("row")).toHaveLength(6);
   });
@@ -963,13 +958,11 @@ describe("App (Ticket 05: Search, Quick Filters & Multi-Select Bulk Actions)", (
       name: /duplicates & conflicts/i,
     });
 
-    // Initial counts: 5 total, 3 active, 2 disabled, 4 duplicates/conflicts
     expect(allChip).toHaveTextContent("5");
     expect(activeChip).toHaveTextContent("3");
     expect(disabledChip).toHaveTextContent("2");
     expect(dupesChip).toHaveTextContent("4");
 
-    // Duplicate/conflict badges appear on rows sharing a normalized hostname
     const localhostRow = screen.getByText("localhost").closest("tr")!;
     expect(within(localhostRow).queryByText(/duplicate|conflict/i)).not.toBeInTheDocument();
 
@@ -982,26 +975,22 @@ describe("App (Ticket 05: Search, Quick Filters & Multi-Select Bulk Actions)", (
       expect(within(row).getByText(/duplicate/i)).toBeInTheDocument();
     }
 
-    // Filter by Active
     fireEvent.click(activeChip);
-    expect(screen.getAllByRole("row")).toHaveLength(4); // header + 3 active
+    expect(screen.getAllByRole("row")).toHaveLength(4);
     expect(screen.queryByText("API.EXAMPLE.COM")).not.toBeInTheDocument();
 
-    // Filter by Disabled
     fireEvent.click(disabledChip);
-    expect(screen.getAllByRole("row")).toHaveLength(3); // header + 2 disabled
+    expect(screen.getAllByRole("row")).toHaveLength(3);
     expect(screen.getByText("API.EXAMPLE.COM")).toBeInTheDocument();
 
-    // Filter by Duplicates & Conflicts + combine with search query
     fireEvent.click(dupesChip);
-    expect(screen.getAllByRole("row")).toHaveLength(5); // header + 4 duplicate/conflict rows
+    expect(screen.getAllByRole("row")).toHaveLength(5);
     expect(screen.queryByText("localhost")).not.toBeInTheDocument();
 
     const searchInput = screen.getByRole("searchbox", { name: /search/i });
     fireEvent.change(searchInput, { target: { value: "cdn" } });
-    expect(screen.getAllByRole("row")).toHaveLength(3); // header + 2 cdn.local rows
+    expect(screen.getAllByRole("row")).toHaveLength(3);
 
-    // Deleting one cdn.local entry updates live counts immediately
     fireEvent.click(screen.getAllByRole("button", { name: /delete cdn\.local/i })[0]);
     expect(allChip).toHaveTextContent("4");
     expect(activeChip).toHaveTextContent("2");
@@ -1013,36 +1002,29 @@ describe("App (Ticket 05: Search, Quick Filters & Multi-Select Bulk Actions)", (
     render(<App />);
     expect(await screen.findByText("localhost")).toBeInTheDocument();
 
-    // Bulk action bar is hidden when nothing is selected
     expect(screen.queryByRole("region", { name: /bulk actions/i })).not.toBeInTheDocument();
 
-    // Filter to Disabled (2 rows: API.EXAMPLE.COM and disabled cdn.local)
     fireEvent.click(screen.getByRole("button", { name: /^disabled\b/i }));
     expect(screen.getAllByRole("row")).toHaveLength(3);
 
-    // Click header Select All -> selects only the 2 visible disabled rows
     const selectAll = screen.getByRole("checkbox", { name: /select all/i });
     fireEvent.click(selectAll);
 
     const bulkBar = screen.getByRole("region", { name: /bulk actions/i });
     expect(bulkBar).toHaveTextContent(/2 selected/i);
 
-    // Bulk Enable -> both disabled rows become active in 1 undo step, selection clears
     fireEvent.click(within(bulkBar).getByRole("button", { name: /^enable$/i }));
     expect(screen.queryByRole("region", { name: /bulk actions/i })).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: /^active\b/i })).toHaveTextContent("5");
     expect(screen.getByRole("button", { name: /^disabled\b/i })).toHaveTextContent("0");
 
-    // Single Undo reverts both enabled rows at once
     fireEvent.click(screen.getByRole("button", { name: /^undo$/i }));
     expect(screen.getByRole("button", { name: /^active\b/i })).toHaveTextContent("3");
     expect(screen.getByRole("button", { name: /^disabled\b/i })).toHaveTextContent("2");
 
-    // Single Redo re-enables both rows at once
     fireEvent.click(screen.getByRole("button", { name: /^redo$/i }));
     expect(screen.getByRole("button", { name: /^active\b/i })).toHaveTextContent("5");
 
-    // Switch back to All, select two specific rows via per-row checkboxes, and Bulk Disable
     fireEvent.click(screen.getByRole("button", { name: /^all\b/i }));
     fireEvent.click(screen.getByRole("checkbox", { name: /select localhost/i }));
     const apiRow = screen.getByText("api.example.com").closest("tr")!;
@@ -1055,11 +1037,9 @@ describe("App (Ticket 05: Search, Quick Filters & Multi-Select Bulk Actions)", (
     expect(screen.queryByRole("region", { name: /bulk actions/i })).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: /^disabled\b/i })).toHaveTextContent("2");
 
-    // Undo reverts bulk disable in one step
     fireEvent.click(screen.getByRole("button", { name: /^undo$/i }));
     expect(screen.getByRole("button", { name: /^disabled\b/i })).toHaveTextContent("0");
 
-    // Filter by "api.example" (2 rows), select all visible, and Bulk Delete
     const searchInput = screen.getByRole("searchbox", { name: /search/i });
     fireEvent.change(searchInput, { target: { value: "api.example" } });
     fireEvent.click(screen.getByRole("checkbox", { name: /select all/i }));
@@ -1071,8 +1051,264 @@ describe("App (Ticket 05: Search, Quick Filters & Multi-Select Bulk Actions)", (
     expect(screen.queryByRole("region", { name: /bulk actions/i })).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: /^all\b/i })).toHaveTextContent("3");
 
-    // Single Undo restores both deleted entries
     fireEvent.click(screen.getByRole("button", { name: /^undo$/i }));
     expect(screen.getByRole("button", { name: /^all\b/i })).toHaveTextContent("5");
+  });
+});
+
+function mockSerializeInMemory(doc: HostsDocument): string {
+  if (doc.nodes.length === 0) return "";
+  return (
+    doc.nodes
+      .map((node) => {
+        if (node.kind === "blank" || node.kind === "comment") {
+          return node.raw;
+        }
+        const prefix = node.enabled ? "" : "# ";
+        const comment = node.comment?.trim() ? ` # ${node.comment.trim()}` : "";
+        return `${prefix}${node.ip.trim()}\t${node.hostname.trim()}${comment}`;
+      })
+      .join("\r\n") + "\r\n"
+  );
+}
+
+function mockParseRawInMemory(rawText: string): {
+  document: HostsDocument;
+  errors: Array<{ line: number; message: string }>;
+} {
+  const lines = rawText.replace(/\r\n/g, "\n").split("\n");
+  if (lines.length > 0 && lines[lines.length - 1] === "") {
+    lines.pop();
+  }
+  const nodes: HostsDocument["nodes"] = [];
+  const errors: Array<{ line: number; message: string }> = [];
+  let nextId = 1;
+
+  lines.forEach((line, idx) => {
+    const lineNum = idx + 1;
+    if (line.trim() === "") {
+      nodes.push({ kind: "blank", raw: line });
+      return;
+    }
+    const trimmed = line.trimStart();
+    const isCommented = trimmed.startsWith("#");
+    const content = isCommented ? trimmed.slice(1) : trimmed;
+    const hashIdx = content.indexOf("#");
+    const body = hashIdx >= 0 ? content.slice(0, hashIdx) : content;
+    const comment =
+      hashIdx >= 0 ? content.slice(hashIdx + 1).trim() || null : null;
+    const tokens = body.trim().split(/\s+/).filter(Boolean);
+    const ip = tokens[0] ?? "";
+    const hostnames = tokens.slice(1);
+    const validIp =
+      /^(\d{1,3}\.){3}\d{1,3}$/.test(ip) &&
+      ip.split(".").every((part) => Number(part) <= 255);
+    const validHosts =
+      hostnames.length > 0 &&
+      hostnames.every((h) => /^[a-zA-Z0-9.-]+$/.test(h) && !h.startsWith("-"));
+
+    if (isCommented) {
+      if (validIp && validHosts) {
+        for (const hostname of hostnames) {
+          nodes.push({
+            kind: "entry",
+            id: `entry-${nextId++}`,
+            enabled: false,
+            ip,
+            hostname,
+            comment,
+          });
+        }
+      } else {
+        nodes.push({ kind: "comment", raw: line });
+      }
+      return;
+    }
+
+    if (!validIp) {
+      errors.push({ line: lineNum, message: `Invalid IP address '${ip}'.` });
+      nodes.push({ kind: "comment", raw: line });
+      return;
+    }
+    if (hostnames.length === 0) {
+      errors.push({
+        line: lineNum,
+        message: "Missing hostname after IP address.",
+      });
+      nodes.push({ kind: "comment", raw: line });
+      return;
+    }
+    if (!validHosts) {
+      const bad = hostnames.find(
+        (h) => !/^[a-zA-Z0-9.-]+$/.test(h) || h.startsWith("-"),
+      );
+      errors.push({ line: lineNum, message: `Invalid hostname '${bad}'.` });
+      nodes.push({ kind: "comment", raw: line });
+      return;
+    }
+
+    for (const hostname of hostnames) {
+      nodes.push({
+        kind: "entry",
+        id: `entry-${nextId++}`,
+        enabled: true,
+        ip,
+        hostname,
+        comment,
+      });
+    }
+  });
+
+  return { document: { nodes }, errors };
+}
+
+describe("App (Ticket 07: Synchronized Raw Text View)", () => {
+  beforeEach(() => {
+    mockMatchMedia(false);
+    delete document.documentElement.dataset.theme;
+  });
+
+  afterEach(() => {
+    clearMocks();
+  });
+
+  function setupRawViewIPC(saveSpy?: (payload: { path: string; document: HostsDocument }) => void) {
+    mockIPC((cmd, args) => {
+      if (cmd === "load_hosts") {
+        return makeInitialHosts();
+      }
+      if (cmd === "load_settings") {
+        return { theme: "system" };
+      }
+      if (cmd === "serialize_hosts") {
+        const payload = args as { document: HostsDocument };
+        return mockSerializeInMemory(payload.document);
+      }
+      if (cmd === "parse_raw_hosts") {
+        const payload = args as { rawText: string };
+        return mockParseRawInMemory(payload.rawText);
+      }
+      if (cmd === "save_hosts") {
+        const payload = args as { path: string; document: HostsDocument };
+        saveSpy?.(payload);
+        return {
+          path: payload.path,
+          isSystemHosts: true,
+          rawText: mockSerializeInMemory(payload.document),
+        };
+      }
+      return null;
+    });
+  }
+
+  it("switches between Table View and Raw Text View and syncs raw edits back to Table View", async () => {
+    setupRawViewIPC();
+    render(<App />);
+    expect(await screen.findByText("localhost")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: /raw text view/i }));
+
+    const textarea = (await screen.findByLabelText(
+      /raw hosts file content/i,
+    )) as HTMLTextAreaElement;
+    expect(textarea.value).toBe(
+      "# Header\n127.0.0.1\tlocalhost # loopback\n# 10.0.0.2\tstaging.local # paused\n",
+    );
+    expect(screen.queryByText(/unsaved changes/i)).not.toBeInTheDocument();
+
+    const edited =
+      "# Header\r\n127.0.0.1\tlocalhost # loopback\r\n10.0.0.2\tstaging.local # resumed\r\n10.0.0.9\tapi.local # new\r\n";
+    fireEvent.change(textarea, { target: { value: edited } });
+    expect(screen.getByText(/unsaved changes/i)).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: /table view/i }));
+
+    expect(await screen.findByText("api.local")).toBeInTheDocument();
+    expect(screen.getByText("10.0.0.9")).toBeInTheDocument();
+    expect(screen.getByText("resumed")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /toggle staging\.local/i })).toHaveTextContent("Active");
+  });
+
+  it("blocks switching to Table View and blocks Save when Raw Text View has malformed active lines", async () => {
+    const saves: Array<{ path: string; document: HostsDocument }> = [];
+    setupRawViewIPC((payload) => saves.push(payload));
+
+    render(<App />);
+    expect(await screen.findByText("localhost")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: /raw text view/i }));
+    const textarea = (await screen.findByLabelText(
+      /raw hosts file content/i,
+    )) as HTMLTextAreaElement;
+
+    fireEvent.change(textarea, {
+      target: {
+        value: "# Header\r\n999.0.0.1\tbad.local\r\n127.0.0.1\tlocalhost\r\n",
+      },
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: /table view/i }));
+
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent(/line 2/i);
+    expect(alert).toHaveTextContent(/999\.0\.0\.1/i);
+    expect(screen.getByLabelText(/raw hosts file content/i)).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: /^save$/i }));
+    await waitFor(() => {
+      expect(screen.getByRole("alert")).toHaveTextContent(/line 2/i);
+    });
+    expect(saves).toHaveLength(0);
+
+    fireEvent.change(textarea, {
+      target: {
+        value: "# Header\r\n10.0.0.7\tgood.local\r\n127.0.0.1\tlocalhost\r\n",
+      },
+    });
+    fireEvent.click(screen.getByRole("button", { name: /^save$/i }));
+
+    await waitFor(() => {
+      expect(saves).toHaveLength(1);
+    });
+    expect(screen.queryByText(/unsaved changes/i)).not.toBeInTheDocument();
+  });
+
+  it("records Raw Text View edits as a single reversible Undo/Redo step across view switches", async () => {
+    setupRawViewIPC();
+    render(<App />);
+    expect(await screen.findByText("localhost")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: /raw text view/i }));
+    const textarea = (await screen.findByLabelText(
+      /raw hosts file content/i,
+    )) as HTMLTextAreaElement;
+
+    fireEvent.change(textarea, {
+      target: {
+        value:
+          "# Header\r\n127.0.0.1\tlocalhost # loopback\r\n# 10.0.0.2\tstaging.local # paused\r\n10.0.0.77\traw-added.local\r\n",
+      },
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: /table view/i }));
+    expect(await screen.findByText("raw-added.local")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: /^undo$/i }));
+    expect(screen.queryByText("raw-added.local")).not.toBeInTheDocument();
+    expect(screen.queryByText(/unsaved changes/i)).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: /raw text view/i }));
+    const textareaAfterUndo = (await screen.findByLabelText(
+      /raw hosts file content/i,
+    )) as HTMLTextAreaElement;
+    expect(textareaAfterUndo.value).not.toContain("raw-added.local");
+
+    fireEvent.click(screen.getByRole("button", { name: /^redo$/i }));
+    await waitFor(() => {
+      expect(
+        (screen.getByLabelText(/raw hosts file content/i) as HTMLTextAreaElement)
+          .value,
+      ).toContain("raw-added.local");
+    });
   });
 });

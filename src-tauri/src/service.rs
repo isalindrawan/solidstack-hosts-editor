@@ -1,6 +1,6 @@
 use crate::hosts::{
-    parse_hosts, serialize_hosts, upsert_entry, validate_document, HostsDocument, UpsertResult,
-    ValidationError,
+    parse_hosts, parse_raw_hosts, serialize_hosts, upsert_entry, validate_document, HostsDocument,
+    ParseRawResult, UpsertResult, ValidationError,
 };
 use crate::settings::AppSettings;
 use serde::{Deserialize, Serialize};
@@ -98,6 +98,14 @@ impl AppService {
             is_system_hosts: paths_match(&path, &self.system_hosts_path),
             raw_text,
         })
+    }
+
+    pub fn serialize_hosts(&self, document: &HostsDocument) -> String {
+        serialize_hosts(document)
+    }
+
+    pub fn parse_raw_hosts(&self, raw_text: &str) -> ParseRawResult {
+        parse_raw_hosts(raw_text)
     }
 
     pub fn upsert_host_entry(

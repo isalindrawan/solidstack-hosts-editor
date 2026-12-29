@@ -12,9 +12,12 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import { open, save } from "@tauri-apps/plugin-dialog";
 import type {
   AppSettings,
+  EditorView,
   HostEntry,
   HostsDocument,
   LoadedHosts,
+  ParseRawResult,
+  RawSyntaxError,
   SavedHosts,
   ThemePreference,
   UpsertResult,
@@ -79,6 +82,10 @@ function resolveTheme(preference: ThemePreference): "dark" | "light" {
   return preference === "system" ? getSystemTheme() : preference;
 }
 
+function normalizeLineEndings(text: string): string {
+  return text.replace(/\r\n/g, "\n");
+}
+
 function documentsEqual(a: HostsDocument, b: HostsDocument): boolean {
   return JSON.stringify(a) === JSON.stringify(b);
 }
@@ -127,8 +134,17 @@ function App() {
   const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
   const selectAllRef = useRef<HTMLInputElement>(null);
 
+  const [viewMode, setViewMode] = useState<EditorView>("table");
+  const [rawText, setRawText] = useState("");
+  const [rawBaselineText, setRawBaselineText] = useState("");
+  const [rawSyntaxErrors, setRawSyntaxErrors] = useState<RawSyntaxError[]>([]);
+  const [syncingView, setSyncingView] = useState(false);
+
+  const hasRawEdits = viewMode === "raw" && rawText !== rawBaselineText;
   const isDirty = Boolean(
-    history && savedDocument && !documentsEqual(history.present, savedDocument),
+    history &&
+      savedDocument &&
+      (!documentsEqual(history.present, savedDocument) || hasRawEdits),
   );
   const isDirtyRef = useRef(isDirty);
   isDirtyRef.current = isDirty;
@@ -151,6 +167,11 @@ function App() {
     setValidationErrors([]);
     setSaveError(null);
     setError(null);
+    setViewMode("table");
+    const normalizedRaw = normalizeLineEndings(loaded.rawText);
+    setRawText(normalizedRaw);
+    setRawBaselineText(normalizedRaw);
+    setRawSyntaxErrors([]);
   }, []);
 
   const loadHostsFile = useCallback(
@@ -264,46 +285,128 @@ function App() {
     });
   }, []);
 
-  const handleUndo = useCallback(() => {
-    setEditDraft(null);
-    setValidationErrors([]);
-    setSaveError(null);
-    setHistory((prev) => {
-      if (!prev || prev.past.length === 0) return prev;
-      const previous = prev.past[prev.past.length - 1];
-      return {
-        past: prev.past.slice(0, -1),
-        present: previous,
-        future: [prev.present, ...prev.future],
-      };
-    });
+  const syncRawFromDocument = useCallback(async (doc: HostsDocument) => {
+    try {
+      const serialized = normalizeLineEndings(
+        await invoke<string>("serialize_hosts", {
+          document: doc,
+        }),
+      );
+      setRawText(serialized);
+      setRawBaselineText(serialized);
+      setRawSyntaxErrors([]);
+    } catch (err) {
+      setSaveError(extractErrorMessage(err));
+    }
   }, []);
 
-  const handleRedo = useCallback(() => {
+  const syncRawToDocument = useCallback(async (): Promise<HostsDocument | null> => {
+    if (!history) return null;
+    if (viewMode !== "raw" || rawText === rawBaselineText) {
+      return history.present;
+    }
+
+    try {
+      const parsed = await invoke<ParseRawResult>("parse_raw_hosts", {
+        rawText,
+      });
+      if (parsed.errors.length > 0) {
+        setRawSyntaxErrors(parsed.errors);
+        return null;
+      }
+      setRawSyntaxErrors([]);
+      setRawBaselineText(rawText);
+      commitDocument(parsed.document);
+      return parsed.document;
+    } catch (err) {
+      setSaveError(extractErrorMessage(err));
+      return null;
+    }
+  }, [commitDocument, history, rawBaselineText, rawText, viewMode]);
+
+  const handleSwitchToRaw = useCallback(async () => {
+    if (viewMode === "raw" || !history || syncingView) return;
+    setEditDraft(null);
+    setSaveError(null);
+    setSyncingView(true);
+    try {
+      const serialized = normalizeLineEndings(
+        await invoke<string>("serialize_hosts", {
+          document: history.present,
+        }),
+      );
+      setRawText(serialized);
+      setRawBaselineText(serialized);
+      setRawSyntaxErrors([]);
+      setViewMode("raw");
+    } catch (err) {
+      setSaveError(extractErrorMessage(err));
+    } finally {
+      setSyncingView(false);
+    }
+  }, [history, syncingView, viewMode]);
+
+  const handleSwitchToTable = useCallback(async () => {
+    if (viewMode === "table" || !history || syncingView) return;
+    setSyncingView(true);
+    try {
+      const synced = await syncRawToDocument();
+      if (synced) {
+        setViewMode("table");
+      }
+    } finally {
+      setSyncingView(false);
+    }
+  }, [history, syncRawToDocument, syncingView, viewMode]);
+
+  const handleUndo = useCallback(() => {
+    if (!history || history.past.length === 0) return;
+    const previous = history.past[history.past.length - 1];
     setEditDraft(null);
     setValidationErrors([]);
     setSaveError(null);
-    setHistory((prev) => {
-      if (!prev || prev.future.length === 0) return prev;
-      const [next, ...rest] = prev.future;
-      return {
-        past: [...prev.past, prev.present],
-        present: next,
-        future: rest,
-      };
+    setRawSyntaxErrors([]);
+    setHistory({
+      past: history.past.slice(0, -1),
+      present: previous,
+      future: [history.present, ...history.future],
     });
-  }, []);
+    if (viewMode === "raw") {
+      void syncRawFromDocument(previous);
+    }
+  }, [history, syncRawFromDocument, viewMode]);
+
+  const handleRedo = useCallback(() => {
+    if (!history || history.future.length === 0) return;
+    const [next, ...rest] = history.future;
+    setEditDraft(null);
+    setValidationErrors([]);
+    setSaveError(null);
+    setRawSyntaxErrors([]);
+    setHistory({
+      past: [...history.past, history.present],
+      present: next,
+      future: rest,
+    });
+    if (viewMode === "raw") {
+      void syncRawFromDocument(next);
+    }
+  }, [history, syncRawFromDocument, viewMode]);
 
   const performSave = useCallback(
     async (targetPath: string): Promise<boolean> => {
       if (!history || saving) return false;
 
-      const docToSave = history.present;
       setSaving(true);
       setValidationErrors([]);
       setSaveError(null);
 
       try {
+        const docToSave = await syncRawToDocument();
+        if (!docToSave) {
+          return false;
+        }
+
         const saved = await invoke<SavedHosts>("save_hosts", {
           path: targetPath,
           document: docToSave,
@@ -313,6 +416,9 @@ function App() {
           isSystemHosts: saved.isSystemHosts,
         });
         setSavedDocument(docToSave);
+        if (viewMode === "raw") {
+          setRawBaselineText(rawText);
+        }
         return true;
       } catch (err) {
         if (isValidationSaveError(err)) {
@@ -325,7 +431,7 @@ function App() {
         setSaving(false);
       }
     },
-    [history, saving],
+    [history, rawText, saving, syncRawToDocument, viewMode],
   );
 
   const handleSaveClick = useCallback(() => {
@@ -725,6 +831,7 @@ function App() {
                   type="button"
                   className="btn btn-primary"
                   onClick={handleOpenAdd}
+                  disabled={viewMode === "raw"}
                 >
                   Add Entry
                 </button>
@@ -782,38 +889,109 @@ function App() {
           </div>
         )}
 
-        {!loading && !error && (validationErrors.length > 0 || saveError) && (
-          <div className="validation-banner" role="alert">
-            {validationErrors.length > 0 ? (
-              <>
-                <strong>
-                  Save blocked: fix {validationErrors.length} validation{" "}
-                  {validationErrors.length === 1 ? "error" : "errors"}
-                </strong>
-                <ul className="validation-banner-list">
-                  {validationErrors.map((err, index) => (
-                    <li key={`${err.entryId}-${err.field}-${index}`}>
-                      {err.message}
-                    </li>
-                  ))}
-                </ul>
-              </>
-            ) : (
-              <>
-                <strong>Unable to save hosts file</strong>
-                <p>{saveError}</p>
-              </>
-            )}
+        {!loading && !error && history && (
+          <div className="view-bar">
+            <div
+              className="view-toggle"
+              role="group"
+              aria-label="Editor view"
+            >
+              <button
+                type="button"
+                className={
+                  viewMode === "table"
+                    ? "view-toggle-btn active"
+                    : "view-toggle-btn"
+                }
+                aria-pressed={viewMode === "table"}
+                onClick={() => void handleSwitchToTable()}
+                disabled={syncingView || saving}
+              >
+                Table View
+              </button>
+              <button
+                type="button"
+                className={
+                  viewMode === "raw"
+                    ? "view-toggle-btn active"
+                    : "view-toggle-btn"
+                }
+                aria-pressed={viewMode === "raw"}
+                onClick={() => void handleSwitchToRaw()}
+                disabled={syncingView || saving}
+              >
+                Raw Text View
+              </button>
+            </div>
           </div>
         )}
 
-        {!loading && !error && entries.length === 0 && (
+        {!loading &&
+          !error &&
+          (validationErrors.length > 0 ||
+            rawSyntaxErrors.length > 0 ||
+            saveError) && (
+            <div className="validation-banner" role="alert">
+              {rawSyntaxErrors.length > 0 ? (
+                <>
+                  <strong>
+                    Raw text syntax error: fix {rawSyntaxErrors.length} malformed{" "}
+                    {rawSyntaxErrors.length === 1 ? "line" : "lines"}
+                  </strong>
+                  <ul className="validation-banner-list">
+                    {rawSyntaxErrors.map((err, index) => (
+                      <li key={`raw-${err.line}-${index}`}>
+                        Line {err.line}: {err.message}
+                      </li>
+                    ))}
+                  </ul>
+                </>
+              ) : validationErrors.length > 0 ? (
+                <>
+                  <strong>
+                    Save blocked: fix {validationErrors.length} validation{" "}
+                    {validationErrors.length === 1 ? "error" : "errors"}
+                  </strong>
+                  <ul className="validation-banner-list">
+                    {validationErrors.map((err, index) => (
+                      <li key={`${err.entryId}-${err.field}-${index}`}>
+                        {err.message}
+                      </li>
+                    ))}
+                  </ul>
+                </>
+              ) : (
+                <>
+                  <strong>Unable to save hosts file</strong>
+                  <p>{saveError}</p>
+                </>
+              )}
+            </div>
+          )}
+
+        {!loading && !error && viewMode === "raw" && (
+          <div className="raw-editor-container">
+            <textarea
+              className="raw-editor-textarea mono"
+              aria-label="Raw hosts file content"
+              value={rawText}
+              onChange={(e) => {
+                setRawText(e.target.value);
+                if (rawSyntaxErrors.length > 0) setRawSyntaxErrors([]);
+                if (saveError) setSaveError(null);
+              }}
+              spellCheck={false}
+            />
+          </div>
+        )}
+
+        {!loading && !error && viewMode === "table" && entries.length === 0 && (
           <div className="status-panel">
             No host entries found in this hosts file.
           </div>
         )}
 
-        {!loading && !error && entries.length > 0 && (
+        {!loading && !error && viewMode === "table" && entries.length > 0 && (
           <>
             <div className="table-controls">
               <input

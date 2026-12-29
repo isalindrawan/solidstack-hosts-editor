@@ -55,3 +55,15 @@ export interface ValidationError {
 export type SaveError =
   | { kind: "validation"; errors: ValidationError[] }
   | { kind: "io"; message: string };
+
+export type EditorView = "table" | "raw";
+
+export interface RawSyntaxError {
+  line: number;
+  message: string;
+}
+
+export interface ParseRawResult {
+  document: HostsDocument;
+  errors: RawSyntaxError[];
+}
