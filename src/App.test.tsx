@@ -3111,4 +3111,72 @@ describe("App (Code Review Regression Tests)", () => {
       screen.queryByRole("navigation", { name: /table pagination/i }),
     ).not.toBeInTheDocument();
   });
+
+  it("paginates Remove Duplicates & Conflicts preview at 50 hostname groups per page", async () => {
+    const groups = Array.from({ length: 55 }, (_, i) => {
+      const host = `dup-${String(i + 1).padStart(3, "0")}.local`;
+      return {
+        hostname: host,
+        survivor: {
+          kind: "entry" as const,
+          id: `keep-${i + 1}`,
+          enabled: true,
+          ip: "10.0.0.2",
+          hostname: host,
+          comment: null,
+        },
+        removed: [
+          {
+            entry: {
+              kind: "entry" as const,
+              id: `rm-${i + 1}`,
+              enabled: true,
+              ip: "10.0.0.1",
+              hostname: host,
+              comment: null,
+            },
+            reason: "superseded_ip" as const,
+          },
+        ],
+      };
+    });
+
+    mockIPC((cmd) => {
+      if (cmd === "load_hosts") {
+        return makeInitialHosts();
+      }
+      if (cmd === "load_settings") {
+        return { theme: "system" };
+      }
+      if (cmd === "preview_deduplication") {
+        return {
+          groups,
+          totalRemoved: 55,
+          document: { nodes: [] },
+        };
+      }
+      return null;
+    });
+
+    render(<App />);
+    expect(await screen.findByText("localhost")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: /remove duplicates/i }));
+
+    const dialog = await screen.findByRole("dialog", {
+      name: /remove duplicates & conflicts/i,
+    });
+    expect(within(dialog).getAllByText("dup-001.local").length).toBeGreaterThan(0);
+    expect(within(dialog).queryByText("dup-051.local")).not.toBeInTheDocument();
+
+    const nav = within(dialog).getByRole("navigation", {
+      name: /duplicate preview pagination/i,
+    });
+    expect(nav).toHaveTextContent("Showing 1–50 of 55 hostnames");
+    expect(nav).toHaveTextContent("Page 1 of 2");
+
+    fireEvent.click(within(nav).getByRole("button", { name: /next/i }));
+    expect(within(dialog).getAllByText("dup-051.local").length).toBeGreaterThan(0);
+    expect(within(dialog).queryByText("dup-001.local")).not.toBeInTheDocument();
+  });
 });

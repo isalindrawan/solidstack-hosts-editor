@@ -118,6 +118,7 @@ function normalizeLineEndings(text: string): string {
 }
 
 const PAGE_SIZE = 200;
+const DEDUP_PAGE_SIZE = 50;
 
 function documentsEqual(a: HostsDocument, b: HostsDocument): boolean {
   if (a === b) return true;
@@ -237,6 +238,7 @@ function App() {
   const [pendingUnsavedAction, setPendingUnsavedAction] =
     useState<PendingUnsavedAction | null>(null);
   const [dedupPreview, setDedupPreview] = useState<DedupPreview | null>(null);
+  const [dedupPage, setDedupPage] = useState(0);
   const [dedupNotice, setDedupNotice] = useState<string | null>(null);
   const [loadingDedup, setLoadingDedup] = useState(false);
 
@@ -1202,6 +1204,7 @@ function App() {
       if (preview.totalRemoved === 0) {
         setDedupNotice("No duplicates or conflicts found.");
       } else {
+        setDedupPage(0);
         setDedupPreview(preview);
       }
     } catch (err) {
@@ -2217,7 +2220,20 @@ function App() {
         </div>
       )}
 
-      {dedupPreview !== null && (
+      {dedupPreview !== null && (() => {
+        const dedupTotalPages = Math.max(
+          1,
+          Math.ceil(dedupPreview.groups.length / DEDUP_PAGE_SIZE),
+        );
+        const safeDedupPage = Math.min(dedupPage, dedupTotalPages - 1);
+        const dedupVisibleGroups =
+          dedupPreview.groups.length <= DEDUP_PAGE_SIZE
+            ? dedupPreview.groups
+            : dedupPreview.groups.slice(
+                safeDedupPage * DEDUP_PAGE_SIZE,
+                (safeDedupPage + 1) * DEDUP_PAGE_SIZE,
+              );
+        return (
         <div
           className="modal-backdrop"
           onKeyDown={(e) => {
@@ -2243,7 +2259,7 @@ function App() {
               {dedupPreview.groups.length === 1 ? "hostname" : "hostnames"}.
             </p>
             <div className="dedup-group-list">
-              {dedupPreview.groups.map((group) => (
+              {dedupVisibleGroups.map((group) => (
                 <section key={group.hostname} className="dedup-group">
                   <div className="dedup-group-header">
                     <span className="mono">{group.hostname}</span>
@@ -2299,6 +2315,45 @@ function App() {
                 </section>
               ))}
             </div>
+            {dedupTotalPages > 1 && (
+              <div
+                className="pagination-bar dedup-pagination"
+                role="navigation"
+                aria-label="Duplicate preview pagination"
+              >
+                <span className="pagination-info">
+                  Showing {safeDedupPage * DEDUP_PAGE_SIZE + 1}–
+                  {Math.min(
+                    (safeDedupPage + 1) * DEDUP_PAGE_SIZE,
+                    dedupPreview.groups.length,
+                  )}{" "}
+                  of {dedupPreview.groups.length} hostnames
+                </span>
+                <div className="pagination-controls">
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    disabled={safeDedupPage === 0}
+                    onClick={() => setDedupPage((p) => Math.max(0, p - 1))}
+                  >
+                    Previous
+                  </button>
+                  <span className="pagination-page">
+                    Page {safeDedupPage + 1} of {dedupTotalPages}
+                  </span>
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    disabled={safeDedupPage >= dedupTotalPages - 1}
+                    onClick={() =>
+                      setDedupPage((p) => Math.min(dedupTotalPages - 1, p + 1))
+                    }
+                  >
+                    Next
+                  </button>
+                </div>
+              </div>
+            )}
             <div className="modal-actions">
               <button
                 type="button"
@@ -2318,7 +2373,8 @@ function App() {
             </div>
           </div>
         </div>
-      )}
+        );
+      })()}
 
       {isRestoreOpen && (
         <div
