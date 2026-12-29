@@ -483,3 +483,121 @@ body,
   background-color: var(--border-color);
   margin: 0 2px;
 }
+
+.auto-flush-control {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  color: var(--text-secondary);
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.notice-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 12px;
+  padding: 10px 14px;
+  border-radius: 8px;
+  border: 1px solid var(--border-color);
+  font-size: 13px;
+}
+
+.notice-success {
+  border-color: var(--status-active-text);
+  background-color: var(--status-active-bg);
+  color: var(--status-active-text);
+}
+
+.notice-error {
+  border-color: var(--error-border);
+  background-color: var(--error-bg);
+  color: var(--error-text);
+}
+
+.modal-dialog-wide {
+  max-width: 760px;
+}
+
+.restore-layout {
+  display: grid;
+  grid-template-columns: 260px 1fr;
+  gap: 12px;
+  margin-bottom: 14px;
+  min-height: 260px;
+  max-height: 420px;
+}
+
+.backup-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  overflow-y: auto;
+  padding-right: 4px;
+}
+
+.backup-item {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  width: 100%;
+  padding: 8px 10px;
+  border-radius: 6px;
+  border: 1px solid var(--border-color);
+  background-color: var(--bg-surface-subtle);
+  color: var(--text-primary);
+  text-align: left;
+  cursor: pointer;
+}
+
+.backup-item:hover {
+  background-color: var(--bg-hover);
+}
+
+.backup-item-selected {
+  border-color: var(--accent);
+  background-color: var(--bg-hover);
+}
+
+.backup-timestamp {
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.backup-meta {
+  font-size: 11px;
+  color: var(--text-secondary);
+  word-break: break-all;
+}
+
+.backup-preview {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  border: 1px solid var(--border-color);
+  border-radius: 6px;
+  background-color: var(--bg-surface-subtle);
+  overflow: hidden;
+}
+
+.backup-preview-header {
+  padding: 6px 10px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-secondary);
+  border-bottom: 1px solid var(--border-color);
+}
+
+.backup-preview-code {
+  flex: 1;
+  margin: 0;
+  padding: 10px;
+  overflow: auto;
+  white-space: pre;
+  font-size: 12px;
+  color: var(--text-primary);
+}

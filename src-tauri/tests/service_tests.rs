@@ -1,9 +1,40 @@
+use host_editor_lib::flusher::DnsFlusher;
 use host_editor_lib::hosts::{HostEntry, HostsNode, UpsertAction, ValidationField};
 use host_editor_lib::service::{AppService, SaveError};
 use host_editor_lib::settings::{AppSettings, ThemePreference};
 use std::fs;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+
+struct FakeFlusher {
+    calls: AtomicUsize,
+    next_result: Mutex<Result<String, String>>,
+}
+
+impl FakeFlusher {
+    fn ok(message: &str) -> Arc<Self> {
+        Arc::new(Self {
+            calls: AtomicUsize::new(0),
+            next_result: Mutex::new(Ok(message.to_string())),
+        })
+    }
+
+    fn call_count(&self) -> usize {
+        self.calls.load(Ordering::SeqCst)
+    }
+
+    fn set_result(&self, res: Result<String, String>) {
+        *self.next_result.lock().unwrap() = res;
+    }
+}
+
+impl DnsFlusher for FakeFlusher {
+    fn flush_dns(&self) -> Result<String, String> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        self.next_result.lock().unwrap().clone()
+    }
+}
 
 static TEST_DIR_COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -217,6 +248,7 @@ fn persists_and_loads_theme_settings_in_app_data_dir() {
     let saved_dark = service
         .save_settings(&AppSettings {
             theme: ThemePreference::Dark,
+            ..AppSettings::default()
         })
         .expect("save dark theme");
     assert_eq!(saved_dark.theme, ThemePreference::Dark);
@@ -228,6 +260,7 @@ fn persists_and_loads_theme_settings_in_app_data_dir() {
     service
         .save_settings(&AppSettings {
             theme: ThemePreference::Light,
+            ..AppSettings::default()
         })
         .expect("save light theme");
     assert_eq!(
@@ -482,11 +515,15 @@ fn save_hosts_preserves_comments_blank_lines_inline_comments_order_and_crlf() {
     );
     fs::write(&hosts_path, initial).unwrap();
 
-    let service = AppService::new(hosts_path.clone(), dir.path().join("appdata"));
+    let service = AppService::with_flusher(
+        hosts_path.clone(),
+        dir.path().join("appdata"),
+        FakeFlusher::ok("ok"),
+    );
     let loaded = service.load_hosts(None).expect("load hosts");
 
     let saved = service
-        .save_hosts(hosts_path.clone(), &loaded.document)
+        .save_hosts(hosts_path.clone(), &loaded.document, Some(false))
         .expect("save hosts");
 
     assert!(saved.is_system_hosts);
@@ -534,7 +571,7 @@ fn save_hosts_blocks_invalid_ip_and_hostname_for_active_and_disabled_entries() {
     }
 
     let err = service
-        .save_hosts(hosts_path.clone(), &loaded.document)
+        .save_hosts(hosts_path.clone(), &loaded.document, Some(false))
         .expect_err("expected validation failure");
 
     match err {
@@ -580,7 +617,7 @@ fn save_hosts_supports_save_as_to_new_path_and_reopening_it() {
         .expect("upsert");
 
     let saved = service
-        .save_hosts(export_hosts.clone(), &upserted.document)
+        .save_hosts(export_hosts.clone(), &upserted.document, Some(false))
         .expect("save as new file");
 
     assert!(!saved.is_system_hosts);
@@ -604,4 +641,239 @@ fn save_hosts_supports_save_as_to_new_path_and_reopening_it() {
         entry_tuple(&reopened.document.nodes[1]),
         Some((true, "10.10.0.5", "custom.env.local", Some("exported")))
     );
+}
+
+#[test]
+fn save_hosts_creates_timestamped_backup_with_metadata_in_app_data_dir() {
+    let dir = TempDir::new("backup-create");
+    let hosts_dir = dir.path().join("etc");
+    fs::create_dir_all(&hosts_dir).unwrap();
+    let hosts_path = hosts_dir.join("hosts");
+    let app_data = dir.path().join("appdata");
+    let original = "127.0.0.1\tlocalhost # v1\r\n";
+    fs::write(&hosts_path, original).unwrap();
+
+    let service = AppService::with_flusher(
+        hosts_path.clone(),
+        app_data.clone(),
+        FakeFlusher::ok("flushed"),
+    );
+
+    // Save As to a brand-new file does not create a backup
+    let new_path = dir.path().join("brand_new_hosts");
+    let loaded = service.load_hosts(None).expect("load hosts");
+    let save_new = service
+        .save_hosts(new_path.clone(), &loaded.document, None)
+        .expect("save new file");
+    assert!(save_new.backup.is_none());
+    assert!(service.list_backups().expect("list backups").is_empty());
+
+    // Overwriting existing hosts file creates a backup in AppData/backups
+    let updated = service
+        .upsert_host_entry(
+            loaded.document,
+            "10.0.0.2".to_string(),
+            "app.local".to_string(),
+            None,
+        )
+        .expect("upsert");
+    let saved = service
+        .save_hosts(hosts_path.clone(), &updated.document, None)
+        .expect("save overwrite");
+
+    let backup = saved.backup.expect("expected backup entry");
+    assert!(backup.filename.starts_with("hosts-"));
+    assert!(backup.filename.ends_with(".bak"));
+    assert_eq!(backup.source_path, hosts_path.to_string_lossy());
+    assert_eq!(backup.size_bytes, original.len() as u64);
+    assert!(!backup.created_at.is_empty());
+
+    // System hosts directory remains uncluttered (only the hosts file itself)
+    let etc_entries: Vec<_> = fs::read_dir(&hosts_dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .collect();
+    assert_eq!(etc_entries.len(), 1);
+
+    let backups = service.list_backups().expect("list backups");
+    assert_eq!(backups.len(), 1);
+    assert_eq!(backups[0], backup);
+
+    let content = service.read_backup(&backup.id).expect("read backup");
+    assert_eq!(content.backup, backup);
+    assert_eq!(content.raw_text, original);
+}
+
+#[test]
+fn backup_rotation_retains_at_most_20_newest_backups() {
+    let dir = TempDir::new("backup-rotation");
+    let hosts_path = dir.path().join("hosts");
+    let app_data = dir.path().join("appdata");
+    fs::write(&hosts_path, "127.0.0.1\tv0.local\r\n").unwrap();
+
+    let service = AppService::with_flusher(
+        hosts_path.clone(),
+        app_data.clone(),
+        FakeFlusher::ok("flushed"),
+    );
+
+    // 25 overwrites -> backs up v0..v24
+    for i in 1..=25 {
+        let doc = host_editor_lib::hosts::parse_hosts(&format!("127.0.0.1\tv{i}.local\r\n"));
+        service
+            .save_hosts(hosts_path.clone(), &doc, Some(false))
+            .expect("save iteration");
+    }
+
+    let backups = service.list_backups().expect("list backups");
+    assert_eq!(backups.len(), 20);
+
+    // Newest backup should be v24 (just before the 25th save), oldest retained should be v5
+    let newest = service.read_backup(&backups[0].id).expect("read newest");
+    assert!(
+        newest.raw_text.contains("v24.local"),
+        "expected newest backup to contain v24.local, got {}",
+        newest.raw_text
+    );
+
+    let oldest = service.read_backup(&backups[19].id).expect("read oldest");
+    assert!(
+        oldest.raw_text.contains("v5.local"),
+        "expected oldest retained backup to contain v5.local, got {}",
+        oldest.raw_text
+    );
+
+    // Confirm on-disk pruning removed both .bak and .meta.json files beyond 20
+    let backups_dir = app_data.join("backups");
+    let bak_count = fs::read_dir(&backups_dir)
+        .unwrap()
+        .filter_map(|e| e.ok())
+        .filter(|e| e.path().extension().and_then(|s| s.to_str()) == Some("bak"))
+        .count();
+    let meta_count = fs::read_dir(&backups_dir)
+        .unwrap()
+        .filter_map(|e| e.ok())
+        .filter(|e| e.file_name().to_string_lossy().ends_with(".meta.json"))
+        .count();
+    assert_eq!(bak_count, 20);
+    assert_eq!(meta_count, 20);
+}
+
+#[test]
+fn restore_backup_restores_contents_and_rejects_invalid_backup_id() {
+    let dir = TempDir::new("backup-restore");
+    let hosts_path = dir.path().join("hosts");
+    let app_data = dir.path().join("appdata");
+    let v1 = "127.0.0.1\tv1.local # original\r\n";
+    fs::write(&hosts_path, v1).unwrap();
+
+    let flusher = FakeFlusher::ok("Flushed DNS");
+    let service = AppService::with_flusher(hosts_path.clone(), app_data, flusher.clone());
+
+    // Overwrite with v2 -> creates backup of v1
+    let doc_v2 = host_editor_lib::hosts::parse_hosts("10.0.0.2\tv2.local\r\n");
+    let saved = service
+        .save_hosts(hosts_path.clone(), &doc_v2, Some(false))
+        .expect("save v2");
+    let backup_v1 = saved.backup.expect("backup of v1");
+    assert_eq!(flusher.call_count(), 0);
+
+    // Restore v1
+    let restored = service.restore_backup(&backup_v1.id).expect("restore v1");
+    assert_eq!(restored.path, hosts_path.to_string_lossy());
+    assert!(restored.is_system_hosts);
+    assert_eq!(restored.raw_text, v1);
+    assert_eq!(
+        entry_tuple(&restored.document.nodes[0]),
+        Some((true, "127.0.0.1", "v1.local", Some("original")))
+    );
+    assert_eq!(fs::read_to_string(&hosts_path).unwrap(), v1);
+    assert_eq!(flusher.call_count(), 1);
+    assert!(restored.flush_result.as_ref().is_some_and(|r| r.success));
+
+    // A safety backup of v2 was created before restoring v1
+    let backups = service.list_backups().expect("list backups after restore");
+    assert_eq!(backups.len(), 2);
+    let newest = service.read_backup(&backups[0].id).expect("read safety backup");
+    assert!(newest.raw_text.contains("v2.local"));
+
+    // Rejects path traversal and missing IDs
+    assert!(service.read_backup("../settings.json").is_err());
+    assert!(service.restore_backup("..\\settings.json").is_err());
+    assert!(service.restore_backup("does-not-exist").is_err());
+}
+
+#[test]
+fn auto_flush_dns_respects_setting_system_path_and_surfaces_errors() {
+    let dir = TempDir::new("dns-flush");
+    let sys_hosts = dir.path().join("system_hosts");
+    let custom_hosts = dir.path().join("custom_hosts");
+    let app_data = dir.path().join("appdata");
+    fs::write(&sys_hosts, "127.0.0.1\tlocalhost\r\n").unwrap();
+    fs::write(&custom_hosts, "127.0.0.1\tcustom.local\r\n").unwrap();
+
+    // Backward-compatible settings JSON without autoFlushDns defaults to true
+    fs::create_dir_all(&app_data).unwrap();
+    fs::write(app_data.join("settings.json"), r#"{"theme":"dark"}"#).unwrap();
+
+    let flusher = FakeFlusher::ok("Successfully flushed the DNS Resolver Cache.");
+    let service = AppService::with_flusher(sys_hosts.clone(), app_data, flusher.clone());
+
+    let settings = service.load_settings().expect("load legacy settings");
+    assert_eq!(settings.theme, ThemePreference::Dark);
+    assert!(settings.auto_flush_dns);
+
+    let doc = service.load_hosts(None).expect("load system hosts").document;
+
+    // Saving system hosts with auto_flush_dns=true invokes flusher
+    let saved_sys = service
+        .save_hosts(sys_hosts.clone(), &doc, None)
+        .expect("save system hosts");
+    assert_eq!(flusher.call_count(), 1);
+    let flush_res = saved_sys.flush_result.expect("expected flush result");
+    assert!(flush_res.success);
+    assert!(flush_res.message.contains("Successfully flushed"));
+
+    // Saving non-system hosts does NOT invoke flusher even when auto_flush_dns=true
+    let saved_custom = service
+        .save_hosts(custom_hosts.clone(), &doc, Some(true))
+        .expect("save custom hosts");
+    assert_eq!(flusher.call_count(), 1);
+    assert!(saved_custom.flush_result.is_none());
+
+    // Disabling auto_flush_dns in settings prevents auto-flush on system hosts save
+    service
+        .save_settings(&AppSettings {
+            theme: ThemePreference::Dark,
+            auto_flush_dns: false,
+        })
+        .expect("disable auto flush");
+    assert!(!service.load_settings().unwrap().auto_flush_dns);
+
+    let saved_no_flush = service
+        .save_hosts(sys_hosts.clone(), &doc, None)
+        .expect("save without flush");
+    assert_eq!(flusher.call_count(), 1);
+    assert!(saved_no_flush.flush_result.is_none());
+
+    // Manual flush_dns still works when auto_flush_dns is disabled
+    let manual = service.flush_dns();
+    assert_eq!(flusher.call_count(), 2);
+    assert!(manual.success);
+
+    // Flusher error during Save does not fail the Save, and surfaces error in flush_result
+    flusher.set_result(Err("ipconfig failed: access denied".to_string()));
+    let saved_err_flush = service
+        .save_hosts(sys_hosts.clone(), &doc, Some(true))
+        .expect("save succeeds even if flush fails");
+    assert_eq!(flusher.call_count(), 3);
+    let err_res = saved_err_flush.flush_result.expect("flush error result");
+    assert!(!err_res.success);
+    assert!(err_res.message.contains("access denied"));
+
+    // Manual flush_dns also surfaces error cleanly
+    let manual_err = service.flush_dns();
+    assert_eq!(flusher.call_count(), 4);
+    assert!(!manual_err.success);
+    assert!(manual_err.message.contains("access denied"));
 }

@@ -2,6 +2,30 @@ export type ThemePreference = "system" | "light" | "dark";
 
 export interface AppSettings {
   theme: ThemePreference;
+  autoFlushDns: boolean;
+}
+
+export interface BackupEntry {
+  id: string;
+  filename: string;
+  sourcePath: string;
+  createdAt: string;
+  sizeBytes: number;
+}
+
+export interface BackupContent {
+  backup: BackupEntry;
+  rawText: string;
+}
+
+export interface DnsFlushResult {
+  success: boolean;
+  message: string;
+}
+
+export interface RestoredBackup extends LoadedHosts {
+  backupId: string;
+  flushResult?: DnsFlushResult | null;
 }
 
 export interface HostEntry {
@@ -42,6 +66,8 @@ export interface SavedHosts {
   path: string;
   isSystemHosts: boolean;
   rawText: string;
+  backup?: BackupEntry | null;
+  flushResult?: DnsFlushResult | null;
 }
 
 export type ValidationField = "ip" | "hostname";

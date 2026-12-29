@@ -1,3 +1,5 @@
+use crate::backup::{BackupContent, BackupEntry, BackupManager};
+use crate::flusher::{DnsFlushResult, DnsFlusher, WindowsDnsFlusher};
 use crate::hosts::{
     parse_hosts, serialize_hosts, upsert_entry, validate_document, HostsDocument, UpsertResult,
     ValidationError,
@@ -8,6 +10,7 @@ use std::fs::{self, File};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
 
 static TEMP_FILE_COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -26,6 +29,19 @@ pub struct SavedHosts {
     pub path: String,
     pub is_system_hosts: bool,
     pub raw_text: String,
+    pub backup: Option<BackupEntry>,
+    pub flush_result: Option<DnsFlushResult>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct RestoredBackup {
+    pub path: String,
+    pub is_system_hosts: bool,
+    pub document: HostsDocument,
+    pub raw_text: String,
+    pub backup_id: String,
+    pub flush_result: Option<DnsFlushResult>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -35,17 +51,27 @@ pub enum SaveError {
     Io { message: String },
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct AppService {
     system_hosts_path: PathBuf,
     app_data_dir: PathBuf,
+    flusher: Arc<dyn DnsFlusher>,
 }
 
 impl AppService {
     pub fn new(system_hosts_path: PathBuf, app_data_dir: PathBuf) -> Self {
+        Self::with_flusher(system_hosts_path, app_data_dir, Arc::new(WindowsDnsFlusher))
+    }
+
+    pub fn with_flusher(
+        system_hosts_path: PathBuf,
+        app_data_dir: PathBuf,
+        flusher: Arc<dyn DnsFlusher>,
+    ) -> Self {
         Self {
             system_hosts_path,
             app_data_dir,
+            flusher,
         }
     }
 
@@ -82,22 +108,107 @@ impl AppService {
         &self,
         path: PathBuf,
         document: &HostsDocument,
+        flush_dns: Option<bool>,
     ) -> Result<SavedHosts, SaveError> {
         let errors = validate_document(document);
         if !errors.is_empty() {
             return Err(SaveError::Validation { errors });
         }
 
+        let backup = self
+            .backup_manager()
+            .create_backup(&path)
+            .map_err(|message| SaveError::Io { message })?;
+
         let raw_text = serialize_hosts(document);
         write_file_safely(&path, raw_text.as_bytes()).map_err(|e| SaveError::Io {
             message: format!("Failed to save hosts file '{}': {}", path.display(), e),
         })?;
 
+        let is_system_hosts = paths_match(&path, &self.system_hosts_path);
+        let should_flush = is_system_hosts
+            && flush_dns.unwrap_or_else(|| {
+                self.load_settings()
+                    .map(|s| s.auto_flush_dns)
+                    .unwrap_or(true)
+            });
+
+        let flush_result = if should_flush {
+            Some(self.flush_dns())
+        } else {
+            None
+        };
+
         Ok(SavedHosts {
             path: path.to_string_lossy().into_owned(),
-            is_system_hosts: paths_match(&path, &self.system_hosts_path),
+            is_system_hosts,
             raw_text,
+            backup,
+            flush_result,
         })
+    }
+
+    pub fn list_backups(&self) -> Result<Vec<BackupEntry>, String> {
+        self.backup_manager().list_backups()
+    }
+
+    pub fn read_backup(&self, backup_id: &str) -> Result<BackupContent, String> {
+        self.backup_manager().read_backup(backup_id)
+    }
+
+    pub fn restore_backup(&self, backup_id: &str) -> Result<RestoredBackup, String> {
+        let content = self.backup_manager().read_backup(backup_id)?;
+        let target_path = if content.backup.source_path.is_empty() {
+            self.system_hosts_path.clone()
+        } else {
+            PathBuf::from(&content.backup.source_path)
+        };
+
+        // Back up current on-disk file before overwriting so restore is reversible.
+        self.backup_manager().create_backup(&target_path)?;
+
+        write_file_safely(&target_path, content.raw_text.as_bytes()).map_err(|e| {
+            format!(
+                "Failed to restore backup '{}' to '{}': {}",
+                backup_id,
+                target_path.display(),
+                e
+            )
+        })?;
+
+        let is_system_hosts = paths_match(&target_path, &self.system_hosts_path);
+        let auto_flush = self
+            .load_settings()
+            .map(|s| s.auto_flush_dns)
+            .unwrap_or(true);
+        let flush_result = if is_system_hosts && auto_flush {
+            Some(self.flush_dns())
+        } else {
+            None
+        };
+
+        let document = parse_hosts(&content.raw_text);
+        Ok(RestoredBackup {
+            path: target_path.to_string_lossy().into_owned(),
+            is_system_hosts,
+            document,
+            raw_text: content.raw_text,
+            backup_id: content.backup.id,
+            flush_result,
+        })
+    }
+
+    pub fn flush_dns(&self) -> DnsFlushResult {
+        match self.flusher.flush_dns() {
+            Ok(message) => DnsFlushResult {
+                success: true,
+                message,
+            },
+            Err(message) => DnsFlushResult {
+                success: false,
+                message,
+            },
+        }
     }
 
     pub fn upsert_host_entry(
@@ -132,6 +243,10 @@ impl AppService {
 
     fn settings_path(&self) -> PathBuf {
         self.app_data_dir.join("settings.json")
+    }
+
+    fn backup_manager(&self) -> BackupManager {
+        BackupManager::new(self.app_data_dir.join("backups"))
     }
 }
 
