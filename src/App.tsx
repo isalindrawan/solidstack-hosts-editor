@@ -42,6 +42,7 @@ import {
   normalizeHostname,
   type QuickFilter,
 } from "./entryFilters";
+import { BulkUrlPanel, type BulkReadyEntry } from "./BulkUrlPanel";
 import "./App.css";
 
 interface DocumentHistory {
@@ -184,8 +185,10 @@ function App() {
   const [submittingAdd, setSubmittingAdd] = useState(false);
 
   const [isUrlModalOpen, setIsUrlModalOpen] = useState(false);
+  const [urlModalMode, setUrlModalMode] = useState<"single" | "bulk">("single");
   const [urlInput, setUrlInput] = useState("");
   const [urlLookupLoading, setUrlLookupLoading] = useState(false);
+  const [bulkApplying, setBulkApplying] = useState(false);
   const [urlLookupError, setUrlLookupError] = useState<string | null>(null);
   const [ipPicker, setIpPicker] = useState<IpPickerState | null>(null);
   const [relookupEntryId, setRelookupEntryId] = useState<string | null>(null);
@@ -847,14 +850,64 @@ function App() {
 
   function handleOpenUrlModal() {
     setEditDraft(null);
+    setUrlModalMode("single");
     setUrlInput("");
     setUrlLookupError(null);
     setIsUrlModalOpen(true);
   }
 
   function handleCloseUrlModal() {
+    if (bulkApplying) return;
     setIsUrlModalOpen(false);
     setUrlLookupError(null);
+  }
+
+  async function handleApplyBulkEntries(items: BulkReadyEntry[]) {
+    if (!history || items.length === 0 || bulkApplying) return;
+    setBulkApplying(true);
+    try {
+      let nextDoc = history.present;
+      let added = 0;
+      let updated = 0;
+      const newMeta: Record<string, LookupMetadata> = {};
+      const resolvedAt = new Date().toISOString();
+
+      for (const item of items) {
+        const result = await invoke<UpsertResult>("upsert_host_entry", {
+          document: nextDoc,
+          ip: item.record.ip,
+          hostname: item.hostname,
+          comment: null,
+        });
+        nextDoc = result.document;
+        if (result.action === "added") {
+          added += 1;
+        } else {
+          updated += 1;
+        }
+        newMeta[result.entry.id] = {
+          ttl: item.record.ttl,
+          serverName: item.serverName,
+          resolvedAt,
+        };
+      }
+
+      commitDocument(nextDoc);
+      setLookupMetaByEntryId((prev) => ({ ...prev, ...newMeta }));
+      setIsUrlModalOpen(false);
+      const total = added + updated;
+      setFeedbackBanner({
+        kind: "success",
+        message: `Applied ${total} ${total === 1 ? "entry" : "entries"} (${added} added, ${updated} updated).`,
+      });
+    } catch (err) {
+      setFeedbackBanner({
+        kind: "error",
+        message: extractErrorMessage(err),
+      });
+    } finally {
+      setBulkApplying(false);
+    }
   }
 
   async function handleUrlLookupSubmit(e: FormEvent) {
@@ -2132,75 +2185,126 @@ function App() {
           }}
         >
           <div
-            className="modal-dialog"
+            className={
+              urlModalMode === "bulk"
+                ? "modal-dialog modal-dialog-wide"
+                : "modal-dialog"
+            }
             role="dialog"
             aria-modal="true"
             aria-labelledby="add-url-title"
           >
-            <h2 id="add-url-title" className="modal-title">
-              Add from URL
-            </h2>
-            <form onSubmit={handleUrlLookupSubmit} className="modal-form">
-              <div className="form-field">
-                <label htmlFor="url-lookup-input">URL or Domain</label>
-                <input
-                  id="url-lookup-input"
-                  type="text"
-                  className="mono"
-                  placeholder="https://example.com/path or example.com"
-                  value={urlInput}
-                  onChange={(e) => setUrlInput(e.target.value)}
-                  autoFocus
-                />
-              </div>
-              <div className="form-field">
-                <label htmlFor="dns-server-select">DNS Server</label>
-                <select
-                  id="dns-server-select"
-                  value={selectedDnsServer.id}
-                  onChange={(e) => void handleDnsServerChange(e.target.value)}
-                >
-                  <optgroup label="DNS-over-HTTPS (DoH)">
-                    {dohServers.map((server) => (
-                      <option key={server.id} value={server.id}>
-                        {server.name}
-                      </option>
-                    ))}
-                  </optgroup>
-                  <optgroup label="Standard DNS (UDP/TCP :53)">
-                    {udpServers.map((server) => (
-                      <option key={server.id} value={server.id}>
-                        {server.name}
-                      </option>
-                    ))}
-                  </optgroup>
-                </select>
-              </div>
-
-              {urlLookupError && (
-                <div className="form-error" role="alert">
-                  {urlLookupError}
-                </div>
-              )}
-
-              <div className="modal-actions">
+            <div className="modal-header-row">
+              <h2 id="add-url-title" className="modal-title">
+                Add from URL
+              </h2>
+              <div
+                className="view-toggle"
+                role="group"
+                aria-label="Add from URL mode"
+              >
                 <button
                   type="button"
-                  className="btn"
-                  onClick={handleCloseUrlModal}
-                  disabled={urlLookupLoading}
+                  className={
+                    urlModalMode === "single"
+                      ? "view-toggle-btn active"
+                      : "view-toggle-btn"
+                  }
+                  aria-pressed={urlModalMode === "single"}
+                  onClick={() => setUrlModalMode("single")}
+                  disabled={urlLookupLoading || bulkApplying}
                 >
-                  Cancel
+                  Single
                 </button>
                 <button
-                  type="submit"
-                  className="btn btn-primary"
-                  disabled={urlLookupLoading}
+                  type="button"
+                  className={
+                    urlModalMode === "bulk"
+                      ? "view-toggle-btn active"
+                      : "view-toggle-btn"
+                  }
+                  aria-pressed={urlModalMode === "bulk"}
+                  onClick={() => setUrlModalMode("bulk")}
+                  disabled={urlLookupLoading || bulkApplying}
                 >
-                  {urlLookupLoading ? "Looking up..." : "Lookup"}
+                  Bulk
                 </button>
               </div>
-            </form>
+            </div>
+
+            {urlModalMode === "single" ? (
+              <form onSubmit={handleUrlLookupSubmit} className="modal-form">
+                <div className="form-field">
+                  <label htmlFor="url-lookup-input">URL or Domain</label>
+                  <input
+                    id="url-lookup-input"
+                    type="text"
+                    className="mono"
+                    placeholder="https://example.com/path or example.com"
+                    value={urlInput}
+                    onChange={(e) => setUrlInput(e.target.value)}
+                    autoFocus
+                  />
+                </div>
+                <div className="form-field">
+                  <label htmlFor="dns-server-select">DNS Server</label>
+                  <select
+                    id="dns-server-select"
+                    value={selectedDnsServer.id}
+                    onChange={(e) => void handleDnsServerChange(e.target.value)}
+                  >
+                    <optgroup label="DNS-over-HTTPS (DoH)">
+                      {dohServers.map((server) => (
+                        <option key={server.id} value={server.id}>
+                          {server.name}
+                        </option>
+                      ))}
+                    </optgroup>
+                    <optgroup label="Standard DNS (UDP/TCP :53)">
+                      {udpServers.map((server) => (
+                        <option key={server.id} value={server.id}>
+                          {server.name}
+                        </option>
+                      ))}
+                    </optgroup>
+                  </select>
+                </div>
+
+                {urlLookupError && (
+                  <div className="form-error" role="alert">
+                    {urlLookupError}
+                  </div>
+                )}
+
+                <div className="modal-actions">
+                  <button
+                    type="button"
+                    className="btn"
+                    onClick={handleCloseUrlModal}
+                    disabled={urlLookupLoading}
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="submit"
+                    className="btn btn-primary"
+                    disabled={urlLookupLoading}
+                  >
+                    {urlLookupLoading ? "Looking up..." : "Lookup"}
+                  </button>
+                </div>
+              </form>
+            ) : (
+              <BulkUrlPanel
+                selectedDnsServer={selectedDnsServer}
+                dohServers={dohServers}
+                udpServers={udpServers}
+                onDnsServerChange={(id) => void handleDnsServerChange(id)}
+                onApplyAll={handleApplyBulkEntries}
+                onCancel={handleCloseUrlModal}
+                applying={bulkApplying}
+              />
+            )}
           </div>
         </div>
       )}

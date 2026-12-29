@@ -111,6 +111,18 @@ async fn lookup_dns_single(
         .map_err(|e| format!("DNS lookup task failed: {}", e))
 }
 
+#[tauri::command]
+async fn lookup_dns_bulk(
+    inputs: Vec<String>,
+    server: DnsServer,
+    state: State<'_, AppService>,
+) -> Result<Vec<DnsLookupResult>, String> {
+    let service = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || service.lookup_dns_bulk(inputs, &server))
+        .await
+        .map_err(|e| format!("Bulk DNS lookup task failed: {}", e))
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -131,7 +143,8 @@ pub fn run() {
             load_settings,
             save_settings,
             list_dns_presets,
-            lookup_dns_single
+            lookup_dns_single,
+            lookup_dns_bulk
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
