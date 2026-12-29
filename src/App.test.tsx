@@ -3063,4 +3063,52 @@ describe("App (Code Review Regression Tests)", () => {
       validateCustomDnsServerInput("Root Dot DoH", "doh", "https://./dns-query"),
     ).not.toBeNull();
   });
+
+  it("paginates large hosts lists at 200 rows per page and resets page on search", async () => {
+    const manyNodes = Array.from({ length: 205 }, (_, i) => ({
+      kind: "entry" as const,
+      id: `entry-${i + 1}`,
+      enabled: true,
+      ip: "127.0.0.1",
+      hostname: `host-${String(i + 1).padStart(3, "0")}.local`,
+      comment: null,
+    }));
+
+    mockIPC((cmd) => {
+      if (cmd === "load_hosts") {
+        return {
+          path: SYSTEM_HOSTS_PATH,
+          isSystemHosts: true,
+          rawText: "",
+          document: { nodes: manyNodes },
+        };
+      }
+      if (cmd === "load_settings") {
+        return { theme: "system" };
+      }
+      return null;
+    });
+
+    render(<App />);
+    expect(await screen.findByText("host-001.local")).toBeInTheDocument();
+    expect(screen.queryByText("host-201.local")).not.toBeInTheDocument();
+
+    const nav = screen.getByRole("navigation", { name: /table pagination/i });
+    expect(nav).toHaveTextContent("Showing 1–200 of 205");
+    expect(nav).toHaveTextContent("Page 1 of 2");
+
+    fireEvent.click(within(nav).getByRole("button", { name: /next/i }));
+    expect(screen.getByText("host-201.local")).toBeInTheDocument();
+    expect(screen.queryByText("host-001.local")).not.toBeInTheDocument();
+    expect(nav).toHaveTextContent("Showing 201–205 of 205");
+
+    // Searching filters across all entries and resets back to page 1
+    fireEvent.change(screen.getByRole("searchbox", { name: /search/i }), {
+      target: { value: "host-005" },
+    });
+    expect(screen.getByText("host-005.local")).toBeInTheDocument();
+    expect(
+      screen.queryByRole("navigation", { name: /table pagination/i }),
+    ).not.toBeInTheDocument();
+  });
 });

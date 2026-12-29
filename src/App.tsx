@@ -1,5 +1,6 @@
 import {
   useCallback,
+  useDeferredValue,
   useEffect,
   useMemo,
   useRef,
@@ -116,8 +117,33 @@ function normalizeLineEndings(text: string): string {
   return text.replace(/\r\n/g, "\n");
 }
 
+const PAGE_SIZE = 200;
+
 function documentsEqual(a: HostsDocument, b: HostsDocument): boolean {
-  return JSON.stringify(a) === JSON.stringify(b);
+  if (a === b) return true;
+  const aNodes = a.nodes;
+  const bNodes = b.nodes;
+  if (aNodes.length !== bNodes.length) return false;
+  for (let i = 0; i < aNodes.length; i += 1) {
+    const x = aNodes[i];
+    const y = bNodes[i];
+    if (x === y) continue;
+    if (x.kind !== y.kind) return false;
+    if (x.kind === "entry" && y.kind === "entry") {
+      if (
+        x.id !== y.id ||
+        x.enabled !== y.enabled ||
+        x.ip !== y.ip ||
+        x.hostname !== y.hostname ||
+        (x.comment ?? null) !== (y.comment ?? null)
+      ) {
+        return false;
+      }
+    } else if (x.kind !== "entry" && y.kind !== "entry") {
+      if (x.raw !== y.raw) return false;
+    }
+  }
+  return true;
 }
 
 function isEditableTarget(target: EventTarget | null): boolean {
@@ -215,7 +241,9 @@ function App() {
   const [loadingDedup, setLoadingDedup] = useState(false);
 
   const [searchQuery, setSearchQuery] = useState("");
+  const deferredSearchQuery = useDeferredValue(searchQuery);
   const [activeFilter, setActiveFilter] = useState<QuickFilter>("all");
+  const [currentPage, setCurrentPage] = useState(0);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
   const selectAllRef = useRef<HTMLInputElement>(null);
 
@@ -226,11 +254,16 @@ function App() {
   const [syncingView, setSyncingView] = useState(false);
 
   const hasRawEdits = viewMode === "raw" && rawText !== rawBaselineText;
-  const isDirty = Boolean(
-    history &&
-      savedDocument &&
-      (!documentsEqual(history.present, savedDocument) || hasRawEdits),
+  const isDocumentDirty = useMemo(
+    () =>
+      Boolean(
+        history &&
+          savedDocument &&
+          !documentsEqual(history.present, savedDocument),
+      ),
+    [history, savedDocument],
   );
+  const isDirty = isDocumentDirty || hasRawEdits;
   const isDirtyRef = useRef(isDirty);
   isDirtyRef.current = isDirty;
 
@@ -248,6 +281,7 @@ function App() {
     setEditDraft(null);
     setSearchQuery("");
     setActiveFilter("all");
+    setCurrentPage(0);
     setSelectedIds(new Set());
     setDedupPreview(null);
     setDedupNotice(null);
@@ -1289,9 +1323,18 @@ function App() {
   );
 
   const visibleEntries = useMemo(
-    () => filterEntries(entries, activeFilter, searchQuery, duplicateStatusMap),
-    [entries, activeFilter, searchQuery, duplicateStatusMap],
+    () =>
+      filterEntries(entries, activeFilter, deferredSearchQuery, duplicateStatusMap),
+    [entries, activeFilter, deferredSearchQuery, duplicateStatusMap],
   );
+
+  const totalPages = Math.max(1, Math.ceil(visibleEntries.length / PAGE_SIZE));
+  const safePage = Math.min(currentPage, totalPages - 1);
+  const pagedEntries = useMemo(() => {
+    if (visibleEntries.length <= PAGE_SIZE) return visibleEntries;
+    const start = safePage * PAGE_SIZE;
+    return visibleEntries.slice(start, start + PAGE_SIZE);
+  }, [visibleEntries, safePage]);
 
   const activeSelectedIds = useMemo(() => {
     if (selectedIds.size === 0) return selectedIds;
@@ -1709,7 +1752,10 @@ function App() {
                 aria-label="Search entries"
                 placeholder="Search IP, hostname, or comment..."
                 value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
+                onChange={(e) => {
+                  setSearchQuery(e.target.value);
+                  setCurrentPage(0);
+                }}
               />
               <div
                 className="filter-chips"
@@ -1745,7 +1791,10 @@ function App() {
                         : "filter-chip"
                     }
                     aria-pressed={activeFilter === chip.id}
-                    onClick={() => setActiveFilter(chip.id)}
+                    onClick={() => {
+                      setActiveFilter(chip.id);
+                      setCurrentPage(0);
+                    }}
                   >
                     {`${chip.label} (${chip.count})`}
                   </button>
@@ -1831,7 +1880,7 @@ function App() {
                     </tr>
                   </thead>
                   <tbody>
-                    {visibleEntries.map((entry) => {
+                    {pagedEntries.map((entry) => {
                       const isEditing = editDraft?.id === entry.id;
                       const isSelected = activeSelectedIds.has(entry.id);
                       const duplicateStatus = duplicateStatusMap.get(
@@ -2048,6 +2097,42 @@ function App() {
                 })}
                   </tbody>
                 </table>
+                {totalPages > 1 && (
+                  <div
+                    className="pagination-bar"
+                    role="navigation"
+                    aria-label="Table pagination"
+                  >
+                    <span className="pagination-info">
+                      Showing {safePage * PAGE_SIZE + 1}–
+                      {Math.min((safePage + 1) * PAGE_SIZE, visibleEntries.length)}{" "}
+                      of {visibleEntries.length}
+                    </span>
+                    <div className="pagination-controls">
+                      <button
+                        type="button"
+                        className="btn btn-sm"
+                        disabled={safePage === 0}
+                        onClick={() => setCurrentPage((p) => Math.max(0, p - 1))}
+                      >
+                        Previous
+                      </button>
+                      <span className="pagination-page">
+                        Page {safePage + 1} of {totalPages}
+                      </span>
+                      <button
+                        type="button"
+                        className="btn btn-sm"
+                        disabled={safePage >= totalPages - 1}
+                        onClick={() =>
+                          setCurrentPage((p) => Math.min(totalPages - 1, p + 1))
+                        }
+                      >
+                        Next
+                      </button>
+                    </div>
+                  </div>
+                )}
               </div>
             )}
           </>
