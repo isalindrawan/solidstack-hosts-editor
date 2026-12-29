@@ -1,4 +1,4 @@
-use crate::hosts::{parse_hosts, HostsDocument};
+use crate::hosts::{parse_hosts, upsert_entry, HostsDocument, UpsertResult};
 use crate::settings::AppSettings;
 use serde::{Deserialize, Serialize};
 use std::fs;
@@ -54,6 +54,16 @@ impl AppService {
             document,
             raw_text,
         })
+    }
+
+    pub fn upsert_host_entry(
+        &self,
+        document: HostsDocument,
+        ip: String,
+        hostname: String,
+        comment: Option<String>,
+    ) -> Result<UpsertResult, String> {
+        upsert_entry(document, &ip, &hostname, comment.as_deref())
     }
 
     pub fn load_settings(&self) -> Result<AppSettings, String> {

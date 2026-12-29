@@ -25,6 +25,129 @@ pub struct HostEntry {
     pub comment: Option<String>,
 }
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum UpsertAction {
+    Added,
+    Updated,
+    Reenabled,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct UpsertResult {
+    pub document: HostsDocument,
+    pub entry: HostEntry,
+    pub action: UpsertAction,
+    pub removed_duplicates: usize,
+}
+
+pub fn normalize_hostname(hostname: &str) -> String {
+    hostname.trim().trim_end_matches('.').to_ascii_lowercase()
+}
+
+pub fn upsert_entry(
+    mut document: HostsDocument,
+    ip: &str,
+    hostname: &str,
+    comment: Option<&str>,
+) -> Result<UpsertResult, String> {
+    let trimmed_ip = ip.trim();
+    if trimmed_ip.is_empty() {
+        return Err("IP address is required.".to_string());
+    }
+
+    let normalized_host = normalize_hostname(hostname);
+    if normalized_host.is_empty() {
+        return Err("Hostname is required.".to_string());
+    }
+
+    let trimmed_comment = comment
+        .map(str::trim)
+        .filter(|c| !c.is_empty())
+        .map(ToString::to_string);
+
+    let mut matching_indices = Vec::new();
+    let mut last_active_index = None;
+
+    for (idx, node) in document.nodes.iter().enumerate() {
+        if let HostsNode::Entry(entry) = node {
+            if normalize_hostname(&entry.hostname) == normalized_host {
+                matching_indices.push(idx);
+                if entry.enabled {
+                    last_active_index = Some(idx);
+                }
+            }
+        }
+    }
+
+    if matching_indices.is_empty() {
+        let entry = HostEntry {
+            id: next_entry_id(&document.nodes),
+            enabled: true,
+            ip: trimmed_ip.to_string(),
+            hostname: normalized_host,
+            comment: trimmed_comment,
+        };
+        document.nodes.push(HostsNode::Entry(entry.clone()));
+        return Ok(UpsertResult {
+            document,
+            entry,
+            action: UpsertAction::Added,
+            removed_duplicates: 0,
+        });
+    }
+
+    let survivor_index = last_active_index.unwrap_or_else(|| *matching_indices.last().unwrap());
+    let removed_duplicates = matching_indices.len() - 1;
+    let action = if last_active_index.is_some() {
+        UpsertAction::Updated
+    } else {
+        UpsertAction::Reenabled
+    };
+
+    let mut updated_entry: Option<HostEntry> = None;
+    let mut next_nodes = Vec::with_capacity(document.nodes.len() - removed_duplicates);
+
+    for (idx, node) in document.nodes.into_iter().enumerate() {
+        if idx == survivor_index {
+            if let HostsNode::Entry(mut entry) = node {
+                entry.ip = trimmed_ip.to_string();
+                entry.enabled = true;
+                if let Some(ref c) = trimmed_comment {
+                    entry.comment = Some(c.clone());
+                }
+                updated_entry = Some(entry.clone());
+                next_nodes.push(HostsNode::Entry(entry));
+            }
+        } else if !matching_indices.contains(&idx) {
+            next_nodes.push(node);
+        }
+    }
+
+    Ok(UpsertResult {
+        document: HostsDocument { nodes: next_nodes },
+        entry: updated_entry.expect("survivor entry exists"),
+        action,
+        removed_duplicates,
+    })
+}
+
+fn next_entry_id(nodes: &[HostsNode]) -> String {
+    let max_id = nodes
+        .iter()
+        .filter_map(|node| match node {
+            HostsNode::Entry(entry) => entry
+                .id
+                .strip_prefix("entry-")
+                .and_then(|num| num.parse::<usize>().ok()),
+            _ => None,
+        })
+        .max()
+        .unwrap_or(0);
+    format!("entry-{}", max_id + 1)
+}
+
 pub fn parse_hosts(raw_text: &str) -> HostsDocument {
     let text = raw_text.strip_prefix('\u{feff}').unwrap_or(raw_text);
     let mut nodes = Vec::new();

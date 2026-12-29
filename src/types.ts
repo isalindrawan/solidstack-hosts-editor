@@ -28,3 +28,12 @@ export interface LoadedHosts {
   document: HostsDocument;
   rawText: string;
 }
+
+export type UpsertAction = "added" | "updated" | "reenabled";
+
+export interface UpsertResult {
+  document: HostsDocument;
+  entry: HostEntry;
+  action: UpsertAction;
+  removedDuplicates: number;
+}
