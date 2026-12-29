@@ -20,6 +20,13 @@ import type {
   UpsertResult,
   ValidationError,
 } from "./types";
+import {
+  computeFilterCounts,
+  filterEntries,
+  getDuplicateStatusMap,
+  normalizeHostname,
+  type QuickFilter,
+} from "./entryFilters";
 import "./App.css";
 
 interface DocumentHistory {
@@ -115,6 +122,11 @@ function App() {
   const [pendingUnsavedAction, setPendingUnsavedAction] =
     useState<PendingUnsavedAction | null>(null);
 
+  const [searchQuery, setSearchQuery] = useState("");
+  const [activeFilter, setActiveFilter] = useState<QuickFilter>("all");
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
+  const selectAllRef = useRef<HTMLInputElement>(null);
+
   const isDirty = Boolean(
     history && savedDocument && !documentsEqual(history.present, savedDocument),
   );
@@ -133,6 +145,9 @@ function App() {
       future: [],
     });
     setEditDraft(null);
+    setSearchQuery("");
+    setActiveFilter("all");
+    setSelectedIds(new Set());
     setValidationErrors([]);
     setSaveError(null);
     setError(null);
@@ -537,11 +552,106 @@ function App() {
     }
   }
 
-  const entries: HostEntry[] = history
-    ? history.present.nodes.filter(
-        (node): node is HostEntry => node.kind === "entry",
-      )
-    : [];
+  const entries: HostEntry[] = useMemo(
+    () =>
+      history
+        ? history.present.nodes.filter(
+            (node): node is HostEntry => node.kind === "entry",
+          )
+        : [],
+    [history],
+  );
+
+  const duplicateStatusMap = useMemo(
+    () => getDuplicateStatusMap(entries),
+    [entries],
+  );
+
+  const filterCounts = useMemo(
+    () => computeFilterCounts(entries, duplicateStatusMap),
+    [entries, duplicateStatusMap],
+  );
+
+  const visibleEntries = useMemo(
+    () => filterEntries(entries, activeFilter, searchQuery, duplicateStatusMap),
+    [entries, activeFilter, searchQuery, duplicateStatusMap],
+  );
+
+  const activeSelectedIds = useMemo(() => {
+    if (selectedIds.size === 0) return selectedIds;
+    const validIds = new Set(entries.map((e) => e.id));
+    const next = new Set<string>();
+    for (const id of selectedIds) {
+      if (validIds.has(id)) next.add(id);
+    }
+    return next;
+  }, [entries, selectedIds]);
+
+  const allVisibleSelected =
+    visibleEntries.length > 0 &&
+    visibleEntries.every((entry) => activeSelectedIds.has(entry.id));
+
+  const someVisibleSelected =
+    !allVisibleSelected &&
+    visibleEntries.some((entry) => activeSelectedIds.has(entry.id));
+
+  useEffect(() => {
+    if (selectAllRef.current) {
+      selectAllRef.current.indeterminate = someVisibleSelected;
+    }
+  }, [someVisibleSelected]);
+
+  function handleToggleRowSelect(id: string) {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) {
+        next.delete(id);
+      } else {
+        next.add(id);
+      }
+      return next;
+    });
+  }
+
+  function handleToggleSelectAllVisible() {
+    if (visibleEntries.length === 0) return;
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (allVisibleSelected) {
+        for (const entry of visibleEntries) {
+          next.delete(entry.id);
+        }
+      } else {
+        for (const entry of visibleEntries) {
+          next.add(entry.id);
+        }
+      }
+      return next;
+    });
+  }
+
+  function handleBulkSetEnabled(enabled: boolean) {
+    if (!history || activeSelectedIds.size === 0) return;
+    const nextNodes = history.present.nodes.map((node) =>
+      node.kind === "entry" && activeSelectedIds.has(node.id)
+        ? { ...node, enabled }
+        : node,
+    );
+    commitDocument({ nodes: nextNodes });
+    setSelectedIds(new Set());
+  }
+
+  function handleBulkDelete() {
+    if (!history || activeSelectedIds.size === 0) return;
+    if (editDraft && activeSelectedIds.has(editDraft.id)) {
+      setEditDraft(null);
+    }
+    const nextNodes = history.present.nodes.filter(
+      (node) => !(node.kind === "entry" && activeSelectedIds.has(node.id)),
+    );
+    commitDocument({ nodes: nextNodes });
+    setSelectedIds(new Set());
+  }
 
   const errorsByEntryId = useMemo(() => {
     const map = new Map<string, ValidationError[]>();
@@ -704,48 +814,171 @@ function App() {
         )}
 
         {!loading && !error && entries.length > 0 && (
-          <div className="table-container">
-            <table className="hosts-table">
-              <thead>
-                <tr>
-                  <th scope="col" className="col-status">
-                    Status
-                  </th>
-                  <th scope="col" className="col-ip">
-                    IP Address
-                  </th>
-                  <th scope="col" className="col-hostname">
-                    Hostname
-                  </th>
-                  <th scope="col" className="col-comment">
-                    Comment
-                  </th>
-                  <th scope="col" className="col-actions">
-                    Actions
-                  </th>
-                </tr>
-              </thead>
-              <tbody>
-                {entries.map((entry) => {
-                  const isEditing = editDraft?.id === entry.id;
-                  const rowErrors = errorsByEntryId.get(entry.id) ?? [];
-                  const ipError = rowErrors.find((e) => e.field === "ip");
-                  const hostnameError = rowErrors.find(
-                    (e) => e.field === "hostname",
-                  );
-                  const rowClass = [
-                    entry.enabled ? "row-active" : "row-disabled",
-                    rowErrors.length > 0 ? "row-invalid" : "",
-                  ]
-                    .filter(Boolean)
-                    .join(" ");
-                  return (
-                    <tr
-                      key={entry.id}
-                      className={rowClass}
-                      aria-invalid={rowErrors.length > 0 ? "true" : undefined}
-                    >
-                      <td className="col-status">
+          <>
+            <div className="table-controls">
+              <input
+                type="search"
+                className="search-input"
+                aria-label="Search entries"
+                placeholder="Search IP, hostname, or comment..."
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+              />
+              <div
+                className="filter-chips"
+                role="group"
+                aria-label="Quick filters"
+              >
+                {(
+                  [
+                    { id: "all", label: "All", count: filterCounts.all },
+                    {
+                      id: "active",
+                      label: "Active",
+                      count: filterCounts.active,
+                    },
+                    {
+                      id: "disabled",
+                      label: "Disabled",
+                      count: filterCounts.disabled,
+                    },
+                    {
+                      id: "duplicates",
+                      label: "Duplicates & Conflicts",
+                      count: filterCounts.duplicates,
+                    },
+                  ] as const
+                ).map((chip) => (
+                  <button
+                    key={chip.id}
+                    type="button"
+                    className={
+                      activeFilter === chip.id
+                        ? "filter-chip filter-chip-active"
+                        : "filter-chip"
+                    }
+                    aria-pressed={activeFilter === chip.id}
+                    onClick={() => setActiveFilter(chip.id)}
+                  >
+                    {`${chip.label} (${chip.count})`}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {activeSelectedIds.size > 0 && (
+              <div
+                className="bulk-action-bar"
+                role="region"
+                aria-label="Bulk actions"
+              >
+                <span className="bulk-action-count">
+                  {activeSelectedIds.size} selected
+                </span>
+                <div className="bulk-action-buttons">
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    onClick={() => handleBulkSetEnabled(true)}
+                  >
+                    Enable
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    onClick={() => handleBulkSetEnabled(false)}
+                  >
+                    Disable
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-sm btn-danger"
+                    onClick={handleBulkDelete}
+                  >
+                    Delete
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    onClick={() => setSelectedIds(new Set())}
+                  >
+                    Clear
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {visibleEntries.length === 0 ? (
+              <div className="status-panel">
+                No host entries match the current search or filter.
+              </div>
+            ) : (
+              <div className="table-container">
+                <table className="hosts-table">
+                  <thead>
+                    <tr>
+                      <th scope="col" className="col-select">
+                        <input
+                          ref={selectAllRef}
+                          type="checkbox"
+                          aria-label="Select all visible entries"
+                          checked={allVisibleSelected}
+                          onChange={handleToggleSelectAllVisible}
+                        />
+                      </th>
+                      <th scope="col" className="col-status">
+                        Status
+                      </th>
+                      <th scope="col" className="col-ip">
+                        IP Address
+                      </th>
+                      <th scope="col" className="col-hostname">
+                        Hostname
+                      </th>
+                      <th scope="col" className="col-comment">
+                        Comment
+                      </th>
+                      <th scope="col" className="col-actions">
+                        Actions
+                      </th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {visibleEntries.map((entry) => {
+                      const isEditing = editDraft?.id === entry.id;
+                      const isSelected = activeSelectedIds.has(entry.id);
+                      const duplicateStatus = duplicateStatusMap.get(
+                        normalizeHostname(entry.hostname),
+                      );
+                      const rowErrors = errorsByEntryId.get(entry.id) ?? [];
+                      const ipError = rowErrors.find((e) => e.field === "ip");
+                      const hostnameError = rowErrors.find(
+                        (e) => e.field === "hostname",
+                      );
+                      const rowClass = [
+                        entry.enabled ? "row-active" : "row-disabled",
+                        isSelected ? "row-selected" : "",
+                        rowErrors.length > 0 ? "row-invalid" : "",
+                      ]
+                        .filter(Boolean)
+                        .join(" ");
+                      return (
+                        <tr
+                          key={entry.id}
+                          className={rowClass}
+                          aria-invalid={
+                            rowErrors.length > 0 ? "true" : undefined
+                          }
+                        >
+                          <td className="col-select">
+                            <input
+                              type="checkbox"
+                              aria-label={`Select ${entry.hostname}`}
+                              checked={isSelected}
+                              onChange={() => handleToggleRowSelect(entry.id)}
+                            />
+                          </td>
+                          <td className="col-status">
                         <button
                           type="button"
                           className={
@@ -843,7 +1076,22 @@ function App() {
                             )}
                           </td>
                           <td className="col-hostname mono">
-                            <div>{entry.hostname}</div>
+                            <div className="hostname-cell">
+                              <span>{entry.hostname}</span>
+                              {duplicateStatus && (
+                                <span
+                                  className={
+                                    duplicateStatus === "conflict"
+                                      ? "badge badge-conflict"
+                                      : "badge badge-duplicate"
+                                  }
+                                >
+                                  {duplicateStatus === "conflict"
+                                    ? "Conflict"
+                                    : "Duplicate"}
+                                </span>
+                              )}
+                            </div>
                             {hostnameError && (
                               <div className="cell-error">
                                 {hostnameError.message}
@@ -882,9 +1130,11 @@ function App() {
                     </tr>
                   );
                 })}
-              </tbody>
-            </table>
-          </div>
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </>
         )}
       </main>
 

@@ -841,3 +841,238 @@ describe("App (Ticket 03: Save, Open, Save As, Validation & Unsaved-Changes Guar
     });
   });
 });
+
+function makeFilterBulkHosts(): LoadedHosts {
+  return {
+    path: SYSTEM_HOSTS_PATH,
+    isSystemHosts: true,
+    rawText: "",
+    document: {
+      nodes: [
+        { kind: "comment", raw: "# Test hosts" },
+        {
+          kind: "entry",
+          id: "entry-1",
+          enabled: true,
+          ip: "127.0.0.1",
+          hostname: "localhost",
+          comment: "loopback",
+        },
+        {
+          kind: "entry",
+          id: "entry-2",
+          enabled: true,
+          ip: "10.0.0.10",
+          hostname: "api.example.com",
+          comment: "primary api",
+        },
+        {
+          kind: "entry",
+          id: "entry-3",
+          enabled: false,
+          ip: "10.0.0.20",
+          hostname: "API.EXAMPLE.COM",
+          comment: "legacy staging",
+        },
+        {
+          kind: "entry",
+          id: "entry-4",
+          enabled: true,
+          ip: "192.168.1.50",
+          hostname: "cdn.local",
+          comment: "edge cache",
+        },
+        {
+          kind: "entry",
+          id: "entry-5",
+          enabled: false,
+          ip: "192.168.1.50",
+          hostname: "cdn.local",
+          comment: "backup copy",
+        },
+      ],
+    },
+  };
+}
+
+describe("App (Ticket 05: Search, Quick Filters & Multi-Select Bulk Actions)", () => {
+  beforeEach(() => {
+    mockMatchMedia(false);
+    delete document.documentElement.dataset.theme;
+  });
+
+  afterEach(() => {
+    clearMocks();
+  });
+
+  function setupMockIPC() {
+    mockIPC((cmd) => {
+      if (cmd === "load_hosts") {
+        return makeFilterBulkHosts();
+      }
+      if (cmd === "load_settings") {
+        return { theme: "system" };
+      }
+      return null;
+    });
+  }
+
+  it("filters rows in real time case-insensitively across IP, hostname, and comment", async () => {
+    setupMockIPC();
+    render(<App />);
+    expect(await screen.findByText("localhost")).toBeInTheDocument();
+
+    const searchInput = screen.getByRole("searchbox", { name: /search/i });
+
+    // Match by IP
+    fireEvent.change(searchInput, { target: { value: "10.0.0.20" } });
+    expect(screen.getAllByRole("row")).toHaveLength(2); // header + 1 row
+    expect(screen.getByText("API.EXAMPLE.COM")).toBeInTheDocument();
+    expect(screen.queryByText("localhost")).not.toBeInTheDocument();
+
+    // Match by hostname (case-insensitive)
+    fireEvent.change(searchInput, { target: { value: "api.example" } });
+    expect(screen.getAllByRole("row")).toHaveLength(3); // header + 2 rows
+    expect(screen.getByText("api.example.com")).toBeInTheDocument();
+    expect(screen.getByText("API.EXAMPLE.COM")).toBeInTheDocument();
+
+    // Match by inline comment (case-insensitive)
+    fireEvent.change(searchInput, { target: { value: "EDGE CACHE" } });
+    expect(screen.getAllByRole("row")).toHaveLength(2);
+    expect(screen.getByText("edge cache")).toBeInTheDocument();
+
+    // No matches shows empty filter state without hiding search input
+    fireEvent.change(searchInput, { target: { value: "nonexistent-xyz" } });
+    expect(screen.getByText(/no host entries match/i)).toBeInTheDocument();
+    expect(searchInput).toBeInTheDocument();
+
+    // Clearing search restores all 5 rows
+    fireEvent.change(searchInput, { target: { value: "" } });
+    expect(screen.getAllByRole("row")).toHaveLength(6);
+  });
+
+  it("displays live-counted quick filter chips, combines them with search, and badges duplicate/conflict rows", async () => {
+    setupMockIPC();
+    render(<App />);
+    expect(await screen.findByText("localhost")).toBeInTheDocument();
+
+    const allChip = screen.getByRole("button", { name: /^all\b/i });
+    const activeChip = screen.getByRole("button", { name: /^active\b/i });
+    const disabledChip = screen.getByRole("button", { name: /^disabled\b/i });
+    const dupesChip = screen.getByRole("button", {
+      name: /duplicates & conflicts/i,
+    });
+
+    // Initial counts: 5 total, 3 active, 2 disabled, 4 duplicates/conflicts
+    expect(allChip).toHaveTextContent("5");
+    expect(activeChip).toHaveTextContent("3");
+    expect(disabledChip).toHaveTextContent("2");
+    expect(dupesChip).toHaveTextContent("4");
+
+    // Duplicate/conflict badges appear on rows sharing a normalized hostname
+    const localhostRow = screen.getByText("localhost").closest("tr")!;
+    expect(within(localhostRow).queryByText(/duplicate|conflict/i)).not.toBeInTheDocument();
+
+    const apiRow = screen.getByText("api.example.com").closest("tr")!;
+    expect(within(apiRow).getByText(/conflict/i)).toBeInTheDocument();
+
+    const cdnRows = screen.getAllByText("cdn.local").map((el) => el.closest("tr")!);
+    expect(cdnRows).toHaveLength(2);
+    for (const row of cdnRows) {
+      expect(within(row).getByText(/duplicate/i)).toBeInTheDocument();
+    }
+
+    // Filter by Active
+    fireEvent.click(activeChip);
+    expect(screen.getAllByRole("row")).toHaveLength(4); // header + 3 active
+    expect(screen.queryByText("API.EXAMPLE.COM")).not.toBeInTheDocument();
+
+    // Filter by Disabled
+    fireEvent.click(disabledChip);
+    expect(screen.getAllByRole("row")).toHaveLength(3); // header + 2 disabled
+    expect(screen.getByText("API.EXAMPLE.COM")).toBeInTheDocument();
+
+    // Filter by Duplicates & Conflicts + combine with search query
+    fireEvent.click(dupesChip);
+    expect(screen.getAllByRole("row")).toHaveLength(5); // header + 4 duplicate/conflict rows
+    expect(screen.queryByText("localhost")).not.toBeInTheDocument();
+
+    const searchInput = screen.getByRole("searchbox", { name: /search/i });
+    fireEvent.change(searchInput, { target: { value: "cdn" } });
+    expect(screen.getAllByRole("row")).toHaveLength(3); // header + 2 cdn.local rows
+
+    // Deleting one cdn.local entry updates live counts immediately
+    fireEvent.click(screen.getAllByRole("button", { name: /delete cdn\.local/i })[0]);
+    expect(allChip).toHaveTextContent("4");
+    expect(activeChip).toHaveTextContent("2");
+    expect(dupesChip).toHaveTextContent("2");
+  });
+
+  it("selects only currently visible filtered rows with header checkbox and supports bulk Enable, Disable, Delete with single-step Undo/Redo", async () => {
+    setupMockIPC();
+    render(<App />);
+    expect(await screen.findByText("localhost")).toBeInTheDocument();
+
+    // Bulk action bar is hidden when nothing is selected
+    expect(screen.queryByRole("region", { name: /bulk actions/i })).not.toBeInTheDocument();
+
+    // Filter to Disabled (2 rows: API.EXAMPLE.COM and disabled cdn.local)
+    fireEvent.click(screen.getByRole("button", { name: /^disabled\b/i }));
+    expect(screen.getAllByRole("row")).toHaveLength(3);
+
+    // Click header Select All -> selects only the 2 visible disabled rows
+    const selectAll = screen.getByRole("checkbox", { name: /select all/i });
+    fireEvent.click(selectAll);
+
+    const bulkBar = screen.getByRole("region", { name: /bulk actions/i });
+    expect(bulkBar).toHaveTextContent(/2 selected/i);
+
+    // Bulk Enable -> both disabled rows become active in 1 undo step, selection clears
+    fireEvent.click(within(bulkBar).getByRole("button", { name: /^enable$/i }));
+    expect(screen.queryByRole("region", { name: /bulk actions/i })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /^active\b/i })).toHaveTextContent("5");
+    expect(screen.getByRole("button", { name: /^disabled\b/i })).toHaveTextContent("0");
+
+    // Single Undo reverts both enabled rows at once
+    fireEvent.click(screen.getByRole("button", { name: /^undo$/i }));
+    expect(screen.getByRole("button", { name: /^active\b/i })).toHaveTextContent("3");
+    expect(screen.getByRole("button", { name: /^disabled\b/i })).toHaveTextContent("2");
+
+    // Single Redo re-enables both rows at once
+    fireEvent.click(screen.getByRole("button", { name: /^redo$/i }));
+    expect(screen.getByRole("button", { name: /^active\b/i })).toHaveTextContent("5");
+
+    // Switch back to All, select two specific rows via per-row checkboxes, and Bulk Disable
+    fireEvent.click(screen.getByRole("button", { name: /^all\b/i }));
+    fireEvent.click(screen.getByRole("checkbox", { name: /select localhost/i }));
+    const apiRow = screen.getByText("api.example.com").closest("tr")!;
+    fireEvent.click(within(apiRow).getByRole("checkbox"));
+
+    const bulkBar2 = screen.getByRole("region", { name: /bulk actions/i });
+    expect(bulkBar2).toHaveTextContent(/2 selected/i);
+    fireEvent.click(within(bulkBar2).getByRole("button", { name: /^disable$/i }));
+
+    expect(screen.queryByRole("region", { name: /bulk actions/i })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /^disabled\b/i })).toHaveTextContent("2");
+
+    // Undo reverts bulk disable in one step
+    fireEvent.click(screen.getByRole("button", { name: /^undo$/i }));
+    expect(screen.getByRole("button", { name: /^disabled\b/i })).toHaveTextContent("0");
+
+    // Filter by "api.example" (2 rows), select all visible, and Bulk Delete
+    const searchInput = screen.getByRole("searchbox", { name: /search/i });
+    fireEvent.change(searchInput, { target: { value: "api.example" } });
+    fireEvent.click(screen.getByRole("checkbox", { name: /select all/i }));
+
+    const bulkBar3 = screen.getByRole("region", { name: /bulk actions/i });
+    expect(bulkBar3).toHaveTextContent(/2 selected/i);
+    fireEvent.click(within(bulkBar3).getByRole("button", { name: /^delete$/i }));
+
+    expect(screen.queryByRole("region", { name: /bulk actions/i })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /^all\b/i })).toHaveTextContent("3");
+
+    // Single Undo restores both deleted entries
+    fireEvent.click(screen.getByRole("button", { name: /^undo$/i }));
+    expect(screen.getByRole("button", { name: /^all\b/i })).toHaveTextContent("5");
+  });
+});
