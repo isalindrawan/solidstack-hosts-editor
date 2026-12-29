@@ -3,7 +3,7 @@ pub mod service;
 pub mod settings;
 
 use crate::hosts::{HostsDocument, UpsertResult};
-use crate::service::{AppService, LoadedHosts};
+use crate::service::{AppService, LoadedHosts, SaveError, SavedHosts};
 use crate::settings::AppSettings;
 use std::path::PathBuf;
 use tauri::State;
@@ -11,6 +11,15 @@ use tauri::State;
 #[tauri::command]
 fn load_hosts(path: Option<String>, state: State<'_, AppService>) -> Result<LoadedHosts, String> {
     state.load_hosts(path.map(PathBuf::from))
+}
+
+#[tauri::command]
+fn save_hosts(
+    path: String,
+    document: HostsDocument,
+    state: State<'_, AppService>,
+) -> Result<SavedHosts, SaveError> {
+    state.save_hosts(PathBuf::from(path), &document)
 }
 
 #[tauri::command]
@@ -42,8 +51,10 @@ pub fn run() {
     tauri::Builder::default()
         .manage(AppService::default_windows())
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_dialog::init())
         .invoke_handler(tauri::generate_handler![
             load_hosts,
+            save_hosts,
             upsert_host_entry,
             load_settings,
             save_settings

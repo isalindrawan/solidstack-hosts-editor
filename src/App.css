@@ -444,3 +444,42 @@ body,
   gap: 8px;
   margin-top: 6px;
 }
+
+.modal-description {
+  margin: 0 0 16px;
+  color: var(--text-secondary);
+  font-size: 13px;
+}
+
+.validation-banner {
+  margin-bottom: 12px;
+  padding: 12px 14px;
+  border-radius: 8px;
+  border: 1px solid var(--error-border);
+  background-color: var(--error-bg);
+  color: var(--error-text);
+  font-size: 13px;
+}
+
+.validation-banner-list {
+  margin: 6px 0 0;
+  padding-left: 18px;
+}
+
+.hosts-table tbody tr.row-invalid {
+  background-color: var(--error-bg);
+}
+
+.cell-error {
+  margin-top: 3px;
+  font-family: "Segoe UI", system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
+  font-size: 11px;
+  color: var(--error-text);
+}
+
+.toolbar-divider {
+  width: 1px;
+  height: 20px;
+  background-color: var(--border-color);
+  margin: 0 2px;
+}

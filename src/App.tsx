@@ -1,12 +1,24 @@
-import { useCallback, useEffect, useState, type FormEvent, type KeyboardEvent } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type FormEvent,
+  type KeyboardEvent,
+} from "react";
 import { invoke } from "@tauri-apps/api/core";
+import { getCurrentWindow } from "@tauri-apps/api/window";
+import { open, save } from "@tauri-apps/plugin-dialog";
 import type {
   AppSettings,
   HostEntry,
   HostsDocument,
   LoadedHosts,
+  SavedHosts,
   ThemePreference,
   UpsertResult,
+  ValidationError,
 } from "./types";
 import "./App.css";
 
@@ -21,6 +33,33 @@ interface EditDraft {
   ip: string;
   hostname: string;
   comment: string;
+}
+
+type PendingUnsavedAction = "open" | "close";
+
+function isValidationSaveError(
+  err: unknown,
+): err is { kind: "validation"; errors: ValidationError[] } {
+  return (
+    typeof err === "object" &&
+    err !== null &&
+    (err as { kind?: unknown }).kind === "validation" &&
+    Array.isArray((err as { errors?: unknown }).errors)
+  );
+}
+
+function extractErrorMessage(err: unknown): string {
+  if (typeof err === "string") return err;
+  if (err instanceof Error) return err.message;
+  if (
+    typeof err === "object" &&
+    err !== null &&
+    "message" in err &&
+    typeof (err as { message?: unknown }).message === "string"
+  ) {
+    return (err as { message: string }).message;
+  }
+  return String(err);
 }
 
 function getSystemTheme(): "dark" | "light" {
@@ -68,6 +107,52 @@ function App() {
   const [addError, setAddError] = useState<string | null>(null);
   const [submittingAdd, setSubmittingAdd] = useState(false);
 
+  const [saving, setSaving] = useState(false);
+  const [validationErrors, setValidationErrors] = useState<ValidationError[]>(
+    [],
+  );
+  const [saveError, setSaveError] = useState<string | null>(null);
+  const [pendingUnsavedAction, setPendingUnsavedAction] =
+    useState<PendingUnsavedAction | null>(null);
+
+  const isDirty = Boolean(
+    history && savedDocument && !documentsEqual(history.present, savedDocument),
+  );
+  const isDirtyRef = useRef(isDirty);
+  isDirtyRef.current = isDirty;
+
+  const applyLoadedHosts = useCallback((loaded: LoadedHosts) => {
+    setFileMeta({
+      path: loaded.path,
+      isSystemHosts: loaded.isSystemHosts,
+    });
+    setSavedDocument(loaded.document);
+    setHistory({
+      past: [],
+      present: loaded.document,
+      future: [],
+    });
+    setEditDraft(null);
+    setValidationErrors([]);
+    setSaveError(null);
+    setError(null);
+  }, []);
+
+  const loadHostsFile = useCallback(
+    async (path?: string) => {
+      try {
+        const loaded = await invoke<LoadedHosts>(
+          "load_hosts",
+          path ? { path } : undefined,
+        );
+        applyLoadedHosts(loaded);
+      } catch (err) {
+        setError(extractErrorMessage(err));
+      }
+    },
+    [applyLoadedHosts],
+  );
+
   useEffect(() => {
     let active = true;
 
@@ -84,24 +169,9 @@ function App() {
       }
 
       if (hostsResult.status === "fulfilled") {
-        const loaded = hostsResult.value;
-        setFileMeta({
-          path: loaded.path,
-          isSystemHosts: loaded.isSystemHosts,
-        });
-        setSavedDocument(loaded.document);
-        setHistory({
-          past: [],
-          present: loaded.document,
-          future: [],
-        });
-        setError(null);
+        applyLoadedHosts(hostsResult.value);
       } else {
-        const message =
-          hostsResult.reason instanceof Error
-            ? hostsResult.reason.message
-            : String(hostsResult.reason);
-        setError(message);
+        setError(extractErrorMessage(hostsResult.reason));
       }
 
       setLoading(false);
@@ -110,6 +180,41 @@ function App() {
     initialize();
     return () => {
       active = false;
+    };
+  }, [applyLoadedHosts]);
+
+  useEffect(() => {
+    let unlisten: (() => void) | undefined;
+    let disposed = false;
+
+    async function registerCloseGuard() {
+      try {
+        const fn = await getCurrentWindow().onCloseRequested((event) => {
+          if (isDirtyRef.current) {
+            event.preventDefault();
+            setPendingUnsavedAction("close");
+          }
+        });
+        if (disposed) {
+          fn();
+        } else {
+          unlisten = fn;
+        }
+      } catch {
+        // Window API may be unavailable in non-Tauri environments.
+      }
+    }
+
+    registerCloseGuard();
+    return () => {
+      disposed = true;
+      if (unlisten) {
+        try {
+          void Promise.resolve(unlisten()).catch(() => {});
+        } catch {
+          // Ignore teardown errors when the Tauri event bridge is already closed.
+        }
+      }
     };
   }, []);
 
@@ -130,6 +235,8 @@ function App() {
   }, [themePreference]);
 
   const commitDocument = useCallback((next: HostsDocument) => {
+    setValidationErrors([]);
+    setSaveError(null);
     setHistory((prev) => {
       if (!prev || documentsEqual(prev.present, next)) {
         return prev;
@@ -144,6 +251,8 @@ function App() {
 
   const handleUndo = useCallback(() => {
     setEditDraft(null);
+    setValidationErrors([]);
+    setSaveError(null);
     setHistory((prev) => {
       if (!prev || prev.past.length === 0) return prev;
       const previous = prev.past[prev.past.length - 1];
@@ -157,6 +266,8 @@ function App() {
 
   const handleRedo = useCallback(() => {
     setEditDraft(null);
+    setValidationErrors([]);
+    setSaveError(null);
     setHistory((prev) => {
       if (!prev || prev.future.length === 0) return prev;
       const [next, ...rest] = prev.future;
@@ -168,12 +279,135 @@ function App() {
     });
   }, []);
 
+  const performSave = useCallback(
+    async (targetPath: string): Promise<boolean> => {
+      if (!history || saving) return false;
+
+      const docToSave = history.present;
+      setSaving(true);
+      setValidationErrors([]);
+      setSaveError(null);
+
+      try {
+        const saved = await invoke<SavedHosts>("save_hosts", {
+          path: targetPath,
+          document: docToSave,
+        });
+        setFileMeta({
+          path: saved.path,
+          isSystemHosts: saved.isSystemHosts,
+        });
+        setSavedDocument(docToSave);
+        return true;
+      } catch (err) {
+        if (isValidationSaveError(err)) {
+          setValidationErrors(err.errors);
+        } else {
+          setSaveError(extractErrorMessage(err));
+        }
+        return false;
+      } finally {
+        setSaving(false);
+      }
+    },
+    [history, saving],
+  );
+
+  const handleSaveClick = useCallback(() => {
+    if (!fileMeta) return;
+    void performSave(fileMeta.path);
+  }, [fileMeta, performSave]);
+
+  const performOpenDialog = useCallback(async () => {
+    try {
+      const selected = await open({
+        multiple: false,
+        directory: false,
+        title: "Open Hosts File",
+      });
+      if (typeof selected === "string" && selected.length > 0) {
+        await loadHostsFile(selected);
+      }
+    } catch (err) {
+      setSaveError(extractErrorMessage(err));
+    }
+  }, [loadHostsFile]);
+
+  const handleOpenClick = useCallback(() => {
+    if (isDirty) {
+      setPendingUnsavedAction("open");
+      return;
+    }
+    void performOpenDialog();
+  }, [isDirty, performOpenDialog]);
+
+  const handleSaveAsClick = useCallback(async () => {
+    if (!history || saving) return;
+    try {
+      const selected = await save({
+        defaultPath: fileMeta?.path,
+        title: "Save Hosts File As",
+      });
+      if (typeof selected === "string" && selected.length > 0) {
+        await performSave(selected);
+      }
+    } catch (err) {
+      setSaveError(extractErrorMessage(err));
+    }
+  }, [fileMeta, history, performSave, saving]);
+
+  const handleUnsavedCancel = useCallback(() => {
+    setPendingUnsavedAction(null);
+  }, []);
+
+  const handleUnsavedDiscard = useCallback(async () => {
+    const action = pendingUnsavedAction;
+    setPendingUnsavedAction(null);
+    if (action === "open") {
+      await performOpenDialog();
+    } else if (action === "close") {
+      try {
+        await getCurrentWindow().destroy();
+      } catch {
+        // Ignore if window API is unavailable.
+      }
+    }
+  }, [pendingUnsavedAction, performOpenDialog]);
+
+  const handleUnsavedSave = useCallback(async () => {
+    const action = pendingUnsavedAction;
+    if (!fileMeta) {
+      setPendingUnsavedAction(null);
+      return;
+    }
+    const ok = await performSave(fileMeta.path);
+    setPendingUnsavedAction(null);
+    if (!ok) return;
+
+    if (action === "open") {
+      await performOpenDialog();
+    } else if (action === "close") {
+      try {
+        await getCurrentWindow().destroy();
+      } catch {
+        // Ignore if window API is unavailable.
+      }
+    }
+  }, [fileMeta, pendingUnsavedAction, performOpenDialog, performSave]);
+
   useEffect(() => {
     function onKeyDown(e: globalThis.KeyboardEvent) {
-      if (isAddOpen || isEditableTarget(e.target)) return;
+      if (isAddOpen || pendingUnsavedAction !== null) return;
       if (!(e.ctrlKey || e.metaKey) || e.altKey) return;
 
       const key = e.key.toLowerCase();
+      if (key === "s" && !e.shiftKey) {
+        e.preventDefault();
+        handleSaveClick();
+        return;
+      }
+
+      if (isEditableTarget(e.target)) return;
       if (key === "z" && !e.shiftKey) {
         e.preventDefault();
         handleUndo();
@@ -185,7 +419,13 @@ function App() {
 
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [handleUndo, handleRedo, isAddOpen]);
+  }, [
+    handleUndo,
+    handleRedo,
+    handleSaveClick,
+    isAddOpen,
+    pendingUnsavedAction,
+  ]);
 
   async function handleThemeChange(nextTheme: ThemePreference) {
     setThemePreference(nextTheme);
@@ -303,9 +543,16 @@ function App() {
       )
     : [];
 
-  const isDirty = Boolean(
-    history && savedDocument && !documentsEqual(history.present, savedDocument),
-  );
+  const errorsByEntryId = useMemo(() => {
+    const map = new Map<string, ValidationError[]>();
+    for (const err of validationErrors) {
+      const list = map.get(err.entryId) ?? [];
+      list.push(err);
+      map.set(err.entryId, list);
+    }
+    return map;
+  }, [validationErrors]);
+
   const canUndo = Boolean(history && history.past.length > 0);
   const canRedo = Boolean(history && history.future.length > 0);
 
@@ -335,35 +582,63 @@ function App() {
         </div>
 
         <div className="header-controls">
-          {history && (
-            <div className="toolbar-actions">
-              <button
-                type="button"
-                className="btn btn-primary"
-                onClick={handleOpenAdd}
-              >
-                Add Entry
-              </button>
-              <button
-                type="button"
-                className="btn"
-                onClick={handleUndo}
-                disabled={!canUndo}
-                title="Undo (Ctrl+Z)"
-              >
-                Undo
-              </button>
-              <button
-                type="button"
-                className="btn"
-                onClick={handleRedo}
-                disabled={!canRedo}
-                title="Redo (Ctrl+Y)"
-              >
-                Redo
-              </button>
-            </div>
-          )}
+          <div className="toolbar-actions">
+            <button
+              type="button"
+              className="btn"
+              onClick={handleOpenClick}
+              disabled={loading || saving}
+            >
+              Open
+            </button>
+            {history && fileMeta && (
+              <>
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  onClick={handleSaveClick}
+                  disabled={saving}
+                  title="Save (Ctrl+S)"
+                >
+                  Save
+                </button>
+                <button
+                  type="button"
+                  className="btn"
+                  onClick={() => void handleSaveAsClick()}
+                  disabled={saving}
+                >
+                  Save As
+                </button>
+                <span className="toolbar-divider" aria-hidden="true" />
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  onClick={handleOpenAdd}
+                >
+                  Add Entry
+                </button>
+                <button
+                  type="button"
+                  className="btn"
+                  onClick={handleUndo}
+                  disabled={!canUndo}
+                  title="Undo (Ctrl+Z)"
+                >
+                  Undo
+                </button>
+                <button
+                  type="button"
+                  className="btn"
+                  onClick={handleRedo}
+                  disabled={!canRedo}
+                  title="Redo (Ctrl+Y)"
+                >
+                  Redo
+                </button>
+              </>
+            )}
+          </div>
 
           <label className="theme-control" htmlFor="theme-select">
             <span>Theme</span>
@@ -394,6 +669,31 @@ function App() {
           <div className="status-panel status-error" role="alert">
             <strong>Unable to load hosts file</strong>
             <p>{error}</p>
+          </div>
+        )}
+
+        {!loading && !error && (validationErrors.length > 0 || saveError) && (
+          <div className="validation-banner" role="alert">
+            {validationErrors.length > 0 ? (
+              <>
+                <strong>
+                  Save blocked: fix {validationErrors.length} validation{" "}
+                  {validationErrors.length === 1 ? "error" : "errors"}
+                </strong>
+                <ul className="validation-banner-list">
+                  {validationErrors.map((err, index) => (
+                    <li key={`${err.entryId}-${err.field}-${index}`}>
+                      {err.message}
+                    </li>
+                  ))}
+                </ul>
+              </>
+            ) : (
+              <>
+                <strong>Unable to save hosts file</strong>
+                <p>{saveError}</p>
+              </>
+            )}
           </div>
         )}
 
@@ -428,10 +728,22 @@ function App() {
               <tbody>
                 {entries.map((entry) => {
                   const isEditing = editDraft?.id === entry.id;
+                  const rowErrors = errorsByEntryId.get(entry.id) ?? [];
+                  const ipError = rowErrors.find((e) => e.field === "ip");
+                  const hostnameError = rowErrors.find(
+                    (e) => e.field === "hostname",
+                  );
+                  const rowClass = [
+                    entry.enabled ? "row-active" : "row-disabled",
+                    rowErrors.length > 0 ? "row-invalid" : "",
+                  ]
+                    .filter(Boolean)
+                    .join(" ");
                   return (
                     <tr
                       key={entry.id}
-                      className={entry.enabled ? "row-active" : "row-disabled"}
+                      className={rowClass}
+                      aria-invalid={rowErrors.length > 0 ? "true" : undefined}
                     >
                       <td className="col-status">
                         <button
@@ -524,9 +836,19 @@ function App() {
                         </>
                       ) : (
                         <>
-                          <td className="col-ip mono">{entry.ip}</td>
+                          <td className="col-ip mono">
+                            <div>{entry.ip}</div>
+                            {ipError && (
+                              <div className="cell-error">{ipError.message}</div>
+                            )}
+                          </td>
                           <td className="col-hostname mono">
-                            {entry.hostname}
+                            <div>{entry.hostname}</div>
+                            {hostnameError && (
+                              <div className="cell-error">
+                                {hostnameError.message}
+                              </div>
+                            )}
                           </td>
                           <td className="col-comment">
                             {entry.comment ? (
@@ -640,6 +962,57 @@ function App() {
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {pendingUnsavedAction !== null && (
+        <div
+          className="modal-backdrop"
+          onKeyDown={(e) => {
+            if (e.key === "Escape") handleUnsavedCancel();
+          }}
+        >
+          <div
+            className="modal-dialog"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="unsaved-changes-title"
+          >
+            <h2 id="unsaved-changes-title" className="modal-title">
+              Unsaved Changes
+            </h2>
+            <p className="modal-description">
+              {pendingUnsavedAction === "close"
+                ? "You have unsaved changes. Save them before closing?"
+                : "You have unsaved changes. Save them before opening another file?"}
+            </p>
+            <div className="modal-actions">
+              <button
+                type="button"
+                className="btn"
+                onClick={handleUnsavedCancel}
+                disabled={saving}
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                className="btn btn-danger"
+                onClick={() => void handleUnsavedDiscard()}
+                disabled={saving}
+              >
+                Discard
+              </button>
+              <button
+                type="button"
+                className="btn btn-primary"
+                onClick={() => void handleUnsavedSave()}
+                disabled={saving}
+              >
+                Save
+              </button>
+            </div>
           </div>
         </div>
       )}

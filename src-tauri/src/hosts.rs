@@ -42,6 +42,96 @@ pub struct UpsertResult {
     pub removed_duplicates: usize,
 }
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum ValidationField {
+    Ip,
+    Hostname,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ValidationError {
+    pub entry_id: String,
+    pub field: ValidationField,
+    pub message: String,
+}
+
+pub fn validate_document(document: &HostsDocument) -> Vec<ValidationError> {
+    let mut errors = Vec::new();
+
+    for node in &document.nodes {
+        if let HostsNode::Entry(entry) = node {
+            let ip = entry.ip.trim();
+            if ip.is_empty() {
+                errors.push(ValidationError {
+                    entry_id: entry.id.clone(),
+                    field: ValidationField::Ip,
+                    message: "IP address is required.".to_string(),
+                });
+            } else if ip.parse::<IpAddr>().is_err() {
+                errors.push(ValidationError {
+                    entry_id: entry.id.clone(),
+                    field: ValidationField::Ip,
+                    message: format!("Invalid IP address '{}'.", ip),
+                });
+            }
+
+            let hostname = entry.hostname.trim();
+            if hostname.is_empty() {
+                errors.push(ValidationError {
+                    entry_id: entry.id.clone(),
+                    field: ValidationField::Hostname,
+                    message: "Hostname is required.".to_string(),
+                });
+            } else if !is_valid_hostname(hostname) {
+                errors.push(ValidationError {
+                    entry_id: entry.id.clone(),
+                    field: ValidationField::Hostname,
+                    message: format!("Invalid hostname '{}'.", hostname),
+                });
+            }
+        }
+    }
+
+    errors
+}
+
+pub fn serialize_hosts(document: &HostsDocument) -> String {
+    if document.nodes.is_empty() {
+        return String::new();
+    }
+
+    let mut out = String::new();
+    for node in &document.nodes {
+        match node {
+            HostsNode::Blank { raw } | HostsNode::Comment { raw } => {
+                out.push_str(raw);
+            }
+            HostsNode::Entry(entry) => {
+                if !entry.enabled {
+                    out.push_str("# ");
+                }
+                out.push_str(entry.ip.trim());
+                out.push('\t');
+                out.push_str(entry.hostname.trim());
+                if let Some(comment) = entry
+                    .comment
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|c| !c.is_empty())
+                {
+                    out.push_str(" # ");
+                    out.push_str(comment);
+                }
+            }
+        }
+        out.push_str("\r\n");
+    }
+
+    out
+}
+
 pub fn normalize_hostname(hostname: &str) -> String {
     hostname.trim().trim_end_matches('.').to_ascii_lowercase()
 }
