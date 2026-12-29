@@ -10,12 +10,18 @@
   --text-secondary: #475569;
   --text-muted: #94a3b8;
   --accent: #0f6cbd;
+  --accent-hover: #115ea3;
+  --accent-text: #ffffff;
   --badge-system-bg: #e0f2fe;
   --badge-system-text: #0369a1;
+  --badge-unsaved-bg: #fef3c7;
+  --badge-unsaved-text: #92400e;
   --status-active-bg: #dcfce7;
   --status-active-text: #166534;
   --status-disabled-bg: #e2e8f0;
   --status-disabled-text: #475569;
+  --danger-text: #b91c1c;
+  --danger-hover-bg: #fee2e2;
   --error-bg: #fef2f2;
   --error-border: #fecaca;
   --error-text: #991b1b;
@@ -32,12 +38,18 @@
   --text-secondary: #9da7b3;
   --text-muted: #6e7681;
   --accent: #4ea1ff;
+  --accent-hover: #6cb2ff;
+  --accent-text: #0d1117;
   --badge-system-bg: #13314d;
   --badge-system-text: #7cc4fa;
+  --badge-unsaved-bg: #3b2e13;
+  --badge-unsaved-text: #fcd34d;
   --status-active-bg: #123322;
   --status-active-text: #6ee7b7;
   --status-disabled-bg: #2d333b;
   --status-disabled-text: #9da7b3;
+  --danger-text: #f87171;
+  --danger-hover-bg: #3a1a1d;
   --error-bg: #2d1417;
   --error-border: #6e232a;
   --error-text: #fca5a5;
@@ -266,4 +278,169 @@ body,
 
 .muted-dash {
   color: var(--text-muted);
+}
+
+.badge-unsaved {
+  background-color: var(--badge-unsaved-bg);
+  color: var(--badge-unsaved-text);
+}
+
+.toolbar-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 5px 12px;
+  border-radius: 6px;
+  border: 1px solid var(--border-color);
+  background-color: var(--bg-surface-subtle);
+  color: var(--text-primary);
+  font-family: inherit;
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.btn:hover:not(:disabled) {
+  background-color: var(--bg-hover);
+}
+
+.btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.btn:focus-visible,
+.status-toggle:focus-visible,
+.inline-input:focus-visible,
+.form-field input:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.btn-primary {
+  background-color: var(--accent);
+  border-color: var(--accent);
+  color: var(--accent-text);
+}
+
+.btn-primary:hover:not(:disabled) {
+  background-color: var(--accent-hover);
+  border-color: var(--accent-hover);
+}
+
+.btn-sm {
+  padding: 3px 9px;
+  font-size: 12px;
+}
+
+.btn-danger {
+  color: var(--danger-text);
+}
+
+.btn-danger:hover:not(:disabled) {
+  background-color: var(--danger-hover-bg);
+}
+
+.status-toggle {
+  border: none;
+  font-family: inherit;
+  cursor: pointer;
+}
+
+.col-actions {
+  width: 140px;
+  white-space: nowrap;
+}
+
+.row-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.inline-input {
+  width: 100%;
+  padding: 4px 8px;
+  border-radius: 4px;
+  border: 1px solid var(--border-color);
+  background-color: var(--bg-surface);
+  color: var(--text-primary);
+  font-family: inherit;
+  font-size: 13px;
+}
+
+.modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 50;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background-color: rgba(15, 23, 42, 0.45);
+}
+
+.modal-dialog {
+  width: 100%;
+  max-width: 420px;
+  padding: 20px;
+  border-radius: 10px;
+  border: 1px solid var(--border-color);
+  background-color: var(--bg-surface);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.25);
+}
+
+.modal-title {
+  margin: 0 0 16px;
+  font-size: 16px;
+  font-weight: 600;
+}
+
+.modal-form {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.form-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.form-field label {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+
+.form-field input {
+  padding: 7px 10px;
+  border-radius: 6px;
+  border: 1px solid var(--border-color);
+  background-color: var(--bg-surface-subtle);
+  color: var(--text-primary);
+  font-family: inherit;
+  font-size: 13px;
+}
+
+.form-error {
+  padding: 8px 10px;
+  border-radius: 6px;
+  border: 1px solid var(--error-border);
+  background-color: var(--error-bg);
+  color: var(--error-text);
+  font-size: 12px;
+}
+
+.modal-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 6px;
 }

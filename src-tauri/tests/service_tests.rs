@@ -1,4 +1,4 @@
-use host_editor_lib::hosts::{HostEntry, HostsNode};
+use host_editor_lib::hosts::{HostEntry, HostsNode, UpsertAction};
 use host_editor_lib::service::AppService;
 use host_editor_lib::settings::{AppSettings, ThemePreference};
 use std::fs;
@@ -234,4 +234,235 @@ fn persists_and_loads_theme_settings_in_app_data_dir() {
         service.load_settings().expect("reload light theme").theme,
         ThemePreference::Light
     );
+}
+
+#[test]
+fn upsert_appends_new_active_entry_when_hostname_does_not_exist() {
+    let dir = TempDir::new("upsert-new");
+    let hosts_path = dir.path().join("hosts");
+    fs::write(
+        &hosts_path,
+        "# Header\r\n\r\n127.0.0.1 localhost # loopback\r\n",
+    )
+    .unwrap();
+
+    let service = AppService::new(hosts_path, dir.path().join("appdata"));
+    let loaded = service.load_hosts(None).expect("load hosts");
+
+    let result = service
+        .upsert_host_entry(
+            loaded.document,
+            "10.0.0.9".to_string(),
+            "New-Service.Local".to_string(),
+            Some("new service".to_string()),
+        )
+        .expect("upsert new entry");
+
+    assert_eq!(result.action, UpsertAction::Added);
+    assert_eq!(result.removed_duplicates, 0);
+    assert_eq!(result.document.nodes.len(), 4);
+    assert!(matches!(&result.document.nodes[0], HostsNode::Comment { .. }));
+    assert!(matches!(&result.document.nodes[1], HostsNode::Blank { .. }));
+    assert_eq!(
+        entry_tuple(&result.document.nodes[2]),
+        Some((true, "127.0.0.1", "localhost", Some("loopback")))
+    );
+    assert_eq!(
+        entry_tuple(&result.document.nodes[3]),
+        Some((true, "10.0.0.9", "new-service.local", Some("new service")))
+    );
+
+    let ids: Vec<&str> = result
+        .document
+        .nodes
+        .iter()
+        .filter_map(|n| match n {
+            HostsNode::Entry(e) => Some(e.id.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(ids.len(), 2);
+    assert_ne!(ids[0], ids[1]);
+}
+
+#[test]
+fn upsert_updates_existing_active_entry_in_place_case_insensitively() {
+    let dir = TempDir::new("upsert-active");
+    let hosts_path = dir.path().join("hosts");
+    fs::write(
+        &hosts_path,
+        "127.0.0.1 api.example.com # original\r\n127.0.0.1 other.local\r\n",
+    )
+    .unwrap();
+
+    let service = AppService::new(hosts_path, dir.path().join("appdata"));
+    let loaded = service.load_hosts(None).expect("load hosts");
+
+    // Updating without comment preserves existing comment
+    let first = service
+        .upsert_host_entry(
+            loaded.document,
+            "10.0.0.2".to_string(),
+            "API.EXAMPLE.COM".to_string(),
+            None,
+        )
+        .expect("upsert active entry without comment");
+
+    assert_eq!(first.action, UpsertAction::Updated);
+    assert_eq!(first.removed_duplicates, 0);
+    assert_eq!(first.document.nodes.len(), 2);
+    assert_eq!(
+        entry_tuple(&first.document.nodes[0]),
+        Some((true, "10.0.0.2", "api.example.com", Some("original")))
+    );
+    assert_eq!(
+        entry_tuple(&first.document.nodes[1]),
+        Some((true, "127.0.0.1", "other.local", None))
+    );
+
+    // Updating with comment replaces comment and trims trailing dot
+    let second = service
+        .upsert_host_entry(
+            first.document,
+            "10.0.0.3".to_string(),
+            "api.example.com.".to_string(),
+            Some("updated".to_string()),
+        )
+        .expect("upsert active entry with comment");
+
+    assert_eq!(second.action, UpsertAction::Updated);
+    assert_eq!(second.removed_duplicates, 0);
+    assert_eq!(
+        entry_tuple(&second.document.nodes[0]),
+        Some((true, "10.0.0.3", "api.example.com", Some("updated")))
+    );
+}
+
+#[test]
+fn upsert_updates_and_auto_enables_existing_disabled_entry() {
+    let dir = TempDir::new("upsert-disabled");
+    let hosts_path = dir.path().join("hosts");
+    fs::write(&hosts_path, "# 10.0.0.5 staging.local # old note\r\n").unwrap();
+
+    let service = AppService::new(hosts_path, dir.path().join("appdata"));
+    let loaded = service.load_hosts(None).expect("load hosts");
+
+    let result = service
+        .upsert_host_entry(
+            loaded.document,
+            "10.0.0.8".to_string(),
+            "STAGING.local".to_string(),
+            None,
+        )
+        .expect("upsert disabled entry");
+
+    assert_eq!(result.action, UpsertAction::Reenabled);
+    assert_eq!(result.removed_duplicates, 0);
+    assert_eq!(result.document.nodes.len(), 1);
+    assert_eq!(
+        entry_tuple(&result.document.nodes[0]),
+        Some((true, "10.0.0.8", "staging.local", Some("old note")))
+    );
+}
+
+#[test]
+fn upsert_consolidates_multiple_matches_preferring_last_active() {
+    let dir = TempDir::new("upsert-multi-active");
+    let hosts_path = dir.path().join("hosts");
+    let content = concat!(
+        "# 1.1.1.1 dup.local # first disabled\r\n",
+        "2.2.2.2 dup.local # first active\r\n",
+        "127.0.0.1 keep.local\r\n",
+        "3.3.3.3 DUP.LOCAL # last active\r\n",
+        "# 4.4.4.4 dup.local # trailing disabled\r\n",
+    );
+    fs::write(&hosts_path, content).unwrap();
+
+    let service = AppService::new(hosts_path, dir.path().join("appdata"));
+    let loaded = service.load_hosts(None).expect("load hosts");
+
+    let result = service
+        .upsert_host_entry(
+            loaded.document,
+            "9.9.9.9".to_string(),
+            "dup.local".to_string(),
+            Some("fresh".to_string()),
+        )
+        .expect("upsert multi-match active");
+
+    assert_eq!(result.action, UpsertAction::Updated);
+    assert_eq!(result.removed_duplicates, 3);
+    assert_eq!(result.document.nodes.len(), 2);
+    assert_eq!(
+        entry_tuple(&result.document.nodes[0]),
+        Some((true, "127.0.0.1", "keep.local", None))
+    );
+    assert_eq!(
+        entry_tuple(&result.document.nodes[1]),
+        Some((true, "9.9.9.9", "DUP.LOCAL", Some("fresh")))
+    );
+}
+
+#[test]
+fn upsert_consolidates_multiple_disabled_matches_preferring_last_disabled() {
+    let dir = TempDir::new("upsert-multi-disabled");
+    let hosts_path = dir.path().join("hosts");
+    let content = concat!(
+        "# 1.1.1.1 old.local # first\r\n",
+        "127.0.0.1 keep.local\r\n",
+        "# 2.2.2.2 OLD.LOCAL # second\r\n",
+    );
+    fs::write(&hosts_path, content).unwrap();
+
+    let service = AppService::new(hosts_path, dir.path().join("appdata"));
+    let loaded = service.load_hosts(None).expect("load hosts");
+
+    let result = service
+        .upsert_host_entry(
+            loaded.document,
+            "8.8.8.8".to_string(),
+            "old.local".to_string(),
+            None,
+        )
+        .expect("upsert multi-match disabled");
+
+    assert_eq!(result.action, UpsertAction::Reenabled);
+    assert_eq!(result.removed_duplicates, 1);
+    assert_eq!(result.document.nodes.len(), 2);
+    assert_eq!(
+        entry_tuple(&result.document.nodes[0]),
+        Some((true, "127.0.0.1", "keep.local", None))
+    );
+    assert_eq!(
+        entry_tuple(&result.document.nodes[1]),
+        Some((true, "8.8.8.8", "OLD.LOCAL", Some("second")))
+    );
+}
+
+#[test]
+fn upsert_rejects_blank_ip_or_hostname() {
+    let dir = TempDir::new("upsert-blank");
+    let hosts_path = dir.path().join("hosts");
+    fs::write(&hosts_path, "").unwrap();
+
+    let service = AppService::new(hosts_path, dir.path().join("appdata"));
+    let loaded = service.load_hosts(None).expect("load hosts");
+
+    assert!(service
+        .upsert_host_entry(
+            loaded.document.clone(),
+            "   ".to_string(),
+            "example.com".to_string(),
+            None,
+        )
+        .is_err());
+
+    assert!(service
+        .upsert_host_entry(
+            loaded.document,
+            "127.0.0.1".to_string(),
+            "  .  ".to_string(),
+            None,
+        )
+        .is_err());
 }
