@@ -1,3 +1,4 @@
+use crate::dns::DEFAULT_DNS_SERVER_ID;
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -13,6 +14,10 @@ fn default_auto_flush_dns() -> bool {
     true
 }
 
+fn default_dns_server_id() -> String {
+    DEFAULT_DNS_SERVER_ID.to_string()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct AppSettings {
@@ -20,6 +25,8 @@ pub struct AppSettings {
     pub theme: ThemePreference,
     #[serde(default = "default_auto_flush_dns")]
     pub auto_flush_dns: bool,
+    #[serde(default = "default_dns_server_id")]
+    pub selected_dns_server_id: String,
 }
 
 impl Default for AppSettings {
@@ -27,6 +34,7 @@ impl Default for AppSettings {
         Self {
             theme: ThemePreference::default(),
             auto_flush_dns: default_auto_flush_dns(),
+            selected_dns_server_id: default_dns_server_id(),
         }
     }
 }

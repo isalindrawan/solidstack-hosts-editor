@@ -1,4 +1,8 @@
 use crate::backup::{BackupContent, BackupEntry, BackupManager};
+use crate::dns::{
+    builtin_dns_servers, extract_hostname_from_input, DnsLookupResult, DnsResolver, DnsServer,
+    NativeDnsResolver,
+};
 use crate::flusher::{DnsFlushResult, DnsFlusher, WindowsDnsFlusher};
 use crate::hosts::{
     parse_hosts, parse_raw_hosts, preview_deduplication, serialize_hosts, upsert_entry,
@@ -56,11 +60,17 @@ pub struct AppService {
     system_hosts_path: PathBuf,
     app_data_dir: PathBuf,
     flusher: Arc<dyn DnsFlusher>,
+    dns_resolver: Arc<dyn DnsResolver>,
 }
 
 impl AppService {
     pub fn new(system_hosts_path: PathBuf, app_data_dir: PathBuf) -> Self {
-        Self::with_flusher(system_hosts_path, app_data_dir, Arc::new(WindowsDnsFlusher))
+        Self {
+            system_hosts_path,
+            app_data_dir,
+            flusher: Arc::new(WindowsDnsFlusher),
+            dns_resolver: Arc::new(NativeDnsResolver::default()),
+        }
     }
 
     pub fn with_flusher(
@@ -72,6 +82,20 @@ impl AppService {
             system_hosts_path,
             app_data_dir,
             flusher,
+            dns_resolver: Arc::new(NativeDnsResolver::default()),
+        }
+    }
+
+    pub fn with_dns_resolver(
+        system_hosts_path: PathBuf,
+        app_data_dir: PathBuf,
+        dns_resolver: Arc<dyn DnsResolver>,
+    ) -> Self {
+        Self {
+            system_hosts_path,
+            app_data_dir,
+            flusher: Arc::new(WindowsDnsFlusher),
+            dns_resolver,
         }
     }
 
@@ -231,6 +255,53 @@ impl AppService {
 
     pub fn preview_deduplication(&self, document: &HostsDocument) -> DedupPreview {
         preview_deduplication(document)
+    }
+
+    pub fn list_dns_presets(&self) -> Vec<DnsServer> {
+        builtin_dns_servers()
+    }
+
+    pub fn lookup_dns_single(&self, input: &str, server: &DnsServer) -> DnsLookupResult {
+        let hostname = match extract_hostname_from_input(input) {
+            Ok(h) => h,
+            Err(err) => {
+                return DnsLookupResult {
+                    input: input.to_string(),
+                    hostname: String::new(),
+                    records: Vec::new(),
+                    server_id: server.id.clone(),
+                    server_name: server.name.clone(),
+                    error: Some(err),
+                };
+            }
+        };
+
+        match self.dns_resolver.resolve_a(&hostname, server) {
+            Ok(records) if records.is_empty() => DnsLookupResult {
+                input: input.to_string(),
+                hostname,
+                records: Vec::new(),
+                server_id: server.id.clone(),
+                server_name: server.name.clone(),
+                error: Some("No IPv4 (A) records found for this hostname.".to_string()),
+            },
+            Ok(records) => DnsLookupResult {
+                input: input.to_string(),
+                hostname,
+                records,
+                server_id: server.id.clone(),
+                server_name: server.name.clone(),
+                error: None,
+            },
+            Err(err) => DnsLookupResult {
+                input: input.to_string(),
+                hostname,
+                records: Vec::new(),
+                server_id: server.id.clone(),
+                server_name: server.name.clone(),
+                error: Some(err),
+            },
+        }
     }
 
     pub fn load_settings(&self) -> Result<AppSettings, String> {

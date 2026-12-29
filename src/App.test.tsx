@@ -1660,7 +1660,9 @@ describe("App (Ticket 04: Auto-Backup Restore Dialog & DNS Cache Flush)", () => 
     fireEvent.click(autoFlushCheckbox);
     expect(autoFlushCheckbox).not.toBeChecked();
     await waitFor(() => {
-      expect(savedSettings).toContainEqual({ theme: "system", autoFlushDns: false });
+      expect(savedSettings).toContainEqual(
+        expect.objectContaining({ theme: "system", autoFlushDns: false }),
+      );
     });
 
     // Save again -> passes flushDns: false
@@ -1709,5 +1711,281 @@ describe("App (Ticket 04: Auto-Backup Restore Dialog & DNS Cache Flush)", () => 
     fireEvent.click(flushBtn);
 
     expect(await screen.findByText(/dns flush failed: access denied/i)).toBeInTheDocument();
+  });
+});
+
+describe("App (Ticket 08: DNS Lookup Presets, Single Add from URL & Row Re-lookup)", () => {
+  beforeEach(() => {
+    mockMatchMedia(false);
+    delete document.documentElement.dataset.theme;
+  });
+
+  afterEach(() => {
+    clearMocks();
+  });
+
+  it("resolves a single IP via Add from URL, auto-applies undo-able upsert, shows metadata & persists selected DNS server", async () => {
+    const savedSettings: Array<{ theme: string; selectedDnsServerId?: string }> = [];
+    const lookupCalls: Array<{ input: string; server: { id: string; protocol: string } }> = [];
+
+    mockIPC((cmd, args) => {
+      if (cmd === "load_hosts") {
+        return makeInitialHosts();
+      }
+      if (cmd === "load_settings") {
+        return { theme: "system", selectedDnsServerId: "cloudflare-doh" };
+      }
+      if (cmd === "save_settings") {
+        const payload = args as { settings: { theme: string; selectedDnsServerId?: string } };
+        savedSettings.push(payload.settings);
+        return payload.settings;
+      }
+      if (cmd === "lookup_dns_single") {
+        const payload = args as { input: string; server: { id: string; name: string; protocol: string } };
+        lookupCalls.push({ input: payload.input, server: payload.server });
+        return {
+          input: payload.input,
+          hostname: "api.example.com",
+          records: [{ ip: "93.184.216.34", ttl: 300 }],
+          serverId: payload.server.id,
+          serverName: payload.server.name,
+          error: null,
+        };
+      }
+      if (cmd === "upsert_host_entry") {
+        const payload = args as {
+          document: HostsDocument;
+          ip: string;
+          hostname: string;
+          comment: string | null;
+        };
+        return mockUpsertInMemory(
+          payload.document,
+          payload.ip,
+          payload.hostname,
+          payload.comment,
+        );
+      }
+      return null;
+    });
+
+    render(<App />);
+    expect(await screen.findByText("localhost")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: /add from url/i }));
+    const dialog = screen.getByRole("dialog", { name: /add from url/i });
+
+    const serverSelect = within(dialog).getByLabelText(/dns server/i);
+    expect(serverSelect).toHaveValue("cloudflare-doh");
+
+    // Switch DNS server -> persisted via save_settings
+    fireEvent.change(serverSelect, { target: { value: "google-udp" } });
+    await waitFor(() => {
+      expect(savedSettings.some((s) => s.selectedDnsServerId === "google-udp")).toBe(true);
+    });
+
+    fireEvent.change(within(dialog).getByLabelText(/url or domain/i), {
+      target: { value: "https://API.Example.com/v1?x=1" },
+    });
+    fireEvent.click(within(dialog).getByRole("button", { name: /^lookup$/i }));
+
+    // Entry is immediately added, dialog closes, confirmation & row metadata appear
+    expect(await screen.findByText("api.example.com")).toBeInTheDocument();
+    expect(screen.getByText("93.184.216.34")).toBeInTheDocument();
+    expect(screen.queryByRole("dialog", { name: /add from url/i })).not.toBeInTheDocument();
+    expect(lookupCalls[0]).toEqual({
+      input: "https://API.Example.com/v1?x=1",
+      server: expect.objectContaining({ id: "google-udp", protocol: "udp_tcp" }),
+    });
+
+    // Metadata shown in table row and confirmation feedback
+    const addedRow = screen.getByText("api.example.com").closest("tr")!;
+    expect(within(addedRow).getByText(/300s/i)).toBeInTheDocument();
+    expect(within(addedRow).getByText(/google \(udp\/tcp\)/i)).toBeInTheDocument();
+    expect(screen.getByText(/added api\.example\.com/i)).toBeInTheDocument();
+
+    // Undo reverses the Add from URL upsert
+    fireEvent.click(screen.getByRole("button", { name: /^undo$/i }));
+    expect(screen.queryByText("api.example.com")).not.toBeInTheDocument();
+  });
+
+  it("opens compact multi-IP picker when lookup returns multiple IPs and applies chosen IP", async () => {
+    mockIPC((cmd, args) => {
+      if (cmd === "load_hosts") {
+        return makeInitialHosts();
+      }
+      if (cmd === "load_settings") {
+        return { theme: "system", selectedDnsServerId: "cloudflare-doh" };
+      }
+      if (cmd === "lookup_dns_single") {
+        const payload = args as { input: string; server: { id: string; name: string } };
+        return {
+          input: payload.input,
+          hostname: "multi.example.com",
+          records: [
+            { ip: "198.51.100.10", ttl: 60 },
+            { ip: "198.51.100.20", ttl: 120 },
+          ],
+          serverId: payload.server.id,
+          serverName: payload.server.name,
+          error: null,
+        };
+      }
+      if (cmd === "upsert_host_entry") {
+        const payload = args as {
+          document: HostsDocument;
+          ip: string;
+          hostname: string;
+          comment: string | null;
+        };
+        return mockUpsertInMemory(
+          payload.document,
+          payload.ip,
+          payload.hostname,
+          payload.comment,
+        );
+      }
+      return null;
+    });
+
+    render(<App />);
+    expect(await screen.findByText("localhost")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: /add from url/i }));
+    const dialog = screen.getByRole("dialog", { name: /add from url/i });
+    fireEvent.change(within(dialog).getByLabelText(/url or domain/i), {
+      target: { value: "multi.example.com" },
+    });
+    fireEvent.click(within(dialog).getByRole("button", { name: /^lookup$/i }));
+
+    // Multi-IP picker opens with both IPs, TTLs, and Use First IP button
+    const picker = await screen.findByRole("dialog", { name: /select ip/i });
+    expect(within(picker).getByText("198.51.100.10")).toBeInTheDocument();
+    expect(within(picker).getByText("198.51.100.20")).toBeInTheDocument();
+    expect(within(picker).getByText(/60s/i)).toBeInTheDocument();
+    expect(within(picker).getByText(/120s/i)).toBeInTheDocument();
+    expect(within(picker).getByRole("button", { name: /use first ip/i })).toBeInTheDocument();
+
+    // Pick the second IP specifically
+    const selectButtons = within(picker).getAllByRole("button", { name: /^select$/i });
+    fireEvent.click(selectButtons[1]);
+
+    expect(await screen.findByText("multi.example.com")).toBeInTheDocument();
+    expect(screen.getByText("198.51.100.20")).toBeInTheDocument();
+    expect(screen.queryByText("198.51.100.10")).not.toBeInTheDocument();
+  });
+
+  it("shows clear error feedback on lookup failure without altering the draft", async () => {
+    mockIPC((cmd, args) => {
+      if (cmd === "load_hosts") {
+        return makeInitialHosts();
+      }
+      if (cmd === "load_settings") {
+        return { theme: "system", selectedDnsServerId: "cloudflare-doh" };
+      }
+      if (cmd === "lookup_dns_single") {
+        const payload = args as { input: string; server: { id: string; name: string } };
+        return {
+          input: payload.input,
+          hostname: "missing.invalid",
+          records: [],
+          serverId: payload.server.id,
+          serverName: payload.server.name,
+          error: "Domain not found (NXDOMAIN).",
+        };
+      }
+      return null;
+    });
+
+    render(<App />);
+    expect(await screen.findByText("localhost")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: /add from url/i }));
+    const dialog = screen.getByRole("dialog", { name: /add from url/i });
+    fireEvent.change(within(dialog).getByLabelText(/url or domain/i), {
+      target: { value: "missing.invalid" },
+    });
+    fireEvent.click(within(dialog).getByRole("button", { name: /^lookup$/i }));
+
+    const alert = await within(dialog).findByRole("alert");
+    expect(alert).toHaveTextContent(/nxdomain/i);
+    expect(screen.queryByText("missing.invalid")).not.toBeInTheDocument();
+    expect(screen.queryByText(/unsaved changes/i)).not.toBeInTheDocument();
+  });
+
+  it("supports per-row Re-lookup for both single-IP auto-update and multi-IP picker", async () => {
+    let callCount = 0;
+
+    mockIPC((cmd, args) => {
+      if (cmd === "load_hosts") {
+        return makeInitialHosts();
+      }
+      if (cmd === "load_settings") {
+        return { theme: "system", selectedDnsServerId: "quad9-doh" };
+      }
+      if (cmd === "lookup_dns_single") {
+        callCount += 1;
+        const payload = args as { input: string; server: { id: string; name: string } };
+        if (callCount === 1) {
+          return {
+            input: payload.input,
+            hostname: payload.input,
+            records: [{ ip: "10.0.0.77", ttl: 180 }],
+            serverId: payload.server.id,
+            serverName: payload.server.name,
+            error: null,
+          };
+        }
+        return {
+          input: payload.input,
+          hostname: payload.input,
+          records: [
+            { ip: "203.0.113.1", ttl: 45 },
+            { ip: "203.0.113.2", ttl: 90 },
+          ],
+          serverId: payload.server.id,
+          serverName: payload.server.name,
+          error: null,
+        };
+      }
+      if (cmd === "upsert_host_entry") {
+        const payload = args as {
+          document: HostsDocument;
+          ip: string;
+          hostname: string;
+          comment: string | null;
+        };
+        return mockUpsertInMemory(
+          payload.document,
+          payload.ip,
+          payload.hostname,
+          payload.comment,
+        );
+      }
+      return null;
+    });
+
+    render(<App />);
+    expect(await screen.findByText("staging.local")).toBeInTheDocument();
+
+    // Re-lookup disabled staging.local -> single IP updates & re-enables with Quad9 metadata
+    fireEvent.click(screen.getByRole("button", { name: /re-lookup staging\.local/i }));
+
+    await waitFor(() => {
+      expect(screen.getByText("10.0.0.77")).toBeInTheDocument();
+    });
+    const stagingRow = screen.getByText("staging.local").closest("tr")!;
+    expect(within(stagingRow).getByText("Active")).toBeInTheDocument();
+    expect(within(stagingRow).getByText(/180s/i)).toBeInTheDocument();
+    expect(within(stagingRow).getByText(/quad9 \(doh\)/i)).toBeInTheDocument();
+
+    // Re-lookup localhost -> returns 2 IPs -> opens picker -> click "Use First IP"
+    fireEvent.click(screen.getByRole("button", { name: /re-lookup localhost/i }));
+    const picker = await screen.findByRole("dialog", { name: /select ip/i });
+    fireEvent.click(within(picker).getByRole("button", { name: /use first ip/i }));
+
+    await waitFor(() => {
+      expect(screen.getByText("203.0.113.1")).toBeInTheDocument();
+    });
   });
 });

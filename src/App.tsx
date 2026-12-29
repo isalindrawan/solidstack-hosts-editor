@@ -10,24 +10,30 @@ import {
 import { invoke } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { open, save } from "@tauri-apps/plugin-dialog";
-import type {
-  AppSettings,
-  BackupContent,
-  BackupEntry,
-  DedupPreview,
-  DedupRemovalReason,
-  DnsFlushResult,
-  EditorView,
-  HostEntry,
-  HostsDocument,
-  LoadedHosts,
-  ParseRawResult,
-  RawSyntaxError,
-  RestoredBackup,
-  SavedHosts,
-  ThemePreference,
-  UpsertResult,
-  ValidationError,
+import {
+  BUILTIN_DNS_PRESETS,
+  DEFAULT_DNS_SERVER_ID,
+  type AppSettings,
+  type BackupContent,
+  type BackupEntry,
+  type DedupPreview,
+  type DedupRemovalReason,
+  type DnsARecord,
+  type DnsFlushResult,
+  type DnsLookupResult,
+  type DnsServer,
+  type EditorView,
+  type HostEntry,
+  type HostsDocument,
+  type LoadedHosts,
+  type LookupMetadata,
+  type ParseRawResult,
+  type RawSyntaxError,
+  type RestoredBackup,
+  type SavedHosts,
+  type ThemePreference,
+  type UpsertResult,
+  type ValidationError,
 } from "./types";
 import {
   computeFilterCounts,
@@ -49,6 +55,17 @@ interface EditDraft {
   ip: string;
   hostname: string;
   comment: string;
+}
+
+interface IpPickerState {
+  hostname: string;
+  serverName: string;
+  records: DnsARecord[];
+}
+
+interface FeedbackBanner {
+  kind: "success" | "error";
+  message: string;
 }
 
 type PendingUnsavedAction = "open" | "close";
@@ -147,6 +164,17 @@ function App() {
   const [restoringBackup, setRestoringBackup] = useState(false);
   const [restoreError, setRestoreError] = useState<string | null>(null);
 
+  const [dnsServers, setDnsServers] = useState<DnsServer[]>(BUILTIN_DNS_PRESETS);
+  const [selectedDnsServerId, setSelectedDnsServerId] = useState<string>(
+    DEFAULT_DNS_SERVER_ID,
+  );
+  const [lookupMetaByEntryId, setLookupMetaByEntryId] = useState<
+    Record<string, LookupMetadata>
+  >({});
+  const [feedbackBanner, setFeedbackBanner] = useState<FeedbackBanner | null>(
+    null,
+  );
+
   const [editDraft, setEditDraft] = useState<EditDraft | null>(null);
   const [isAddOpen, setIsAddOpen] = useState(false);
   const [addIp, setAddIp] = useState("");
@@ -154,6 +182,13 @@ function App() {
   const [addComment, setAddComment] = useState("");
   const [addError, setAddError] = useState<string | null>(null);
   const [submittingAdd, setSubmittingAdd] = useState(false);
+
+  const [isUrlModalOpen, setIsUrlModalOpen] = useState(false);
+  const [urlInput, setUrlInput] = useState("");
+  const [urlLookupLoading, setUrlLookupLoading] = useState(false);
+  const [urlLookupError, setUrlLookupError] = useState<string | null>(null);
+  const [ipPicker, setIpPicker] = useState<IpPickerState | null>(null);
+  const [relookupEntryId, setRelookupEntryId] = useState<string | null>(null);
 
   const [saving, setSaving] = useState(false);
   const [validationErrors, setValidationErrors] = useState<ValidationError[]>(
@@ -203,6 +238,8 @@ function App() {
     setSelectedIds(new Set());
     setDedupPreview(null);
     setDedupNotice(null);
+    setLookupMetaByEntryId({});
+    setFeedbackBanner(null);
     setValidationErrors([]);
     setSaveError(null);
     setError(null);
@@ -232,17 +269,30 @@ function App() {
     let active = true;
 
     async function initialize() {
-      const [hostsResult, settingsResult] = await Promise.allSettled([
-        invoke<LoadedHosts>("load_hosts"),
-        invoke<AppSettings>("load_settings"),
-      ]);
+      const [hostsResult, settingsResult, presetsResult] =
+        await Promise.allSettled([
+          invoke<LoadedHosts>("load_hosts"),
+          invoke<AppSettings>("load_settings"),
+          invoke<DnsServer[]>("list_dns_presets"),
+        ]);
 
       if (!active) return;
+
+      if (
+        presetsResult.status === "fulfilled" &&
+        Array.isArray(presetsResult.value) &&
+        presetsResult.value.length > 0
+      ) {
+        setDnsServers(presetsResult.value);
+      }
 
       if (settingsResult.status === "fulfilled" && settingsResult.value) {
         setThemePreference(settingsResult.value.theme);
         if (typeof settingsResult.value.autoFlushDns === "boolean") {
           setAutoFlushDns(settingsResult.value.autoFlushDns);
+        }
+        if (settingsResult.value.selectedDnsServerId) {
+          setSelectedDnsServerId(settingsResult.value.selectedDnsServerId);
         }
       }
 
@@ -572,10 +622,13 @@ function App() {
       if (
         isAddOpen ||
         isRestoreOpen ||
+        isUrlModalOpen ||
+        ipPicker !== null ||
         pendingUnsavedAction !== null ||
         dedupPreview !== null
-      )
+      ) {
         return;
+      }
       if (!(e.ctrlKey || e.metaKey) || e.altKey) return;
 
       const key = e.key.toLowerCase();
@@ -603,9 +656,29 @@ function App() {
     handleSaveClick,
     isAddOpen,
     isRestoreOpen,
+    isUrlModalOpen,
+    ipPicker,
     pendingUnsavedAction,
     dedupPreview,
   ]);
+
+  const selectedDnsServer = useMemo(
+    () =>
+      dnsServers.find((s) => s.id === selectedDnsServerId) ??
+      dnsServers[0] ??
+      BUILTIN_DNS_PRESETS[0],
+    [dnsServers, selectedDnsServerId],
+  );
+
+  const dohServers = useMemo(
+    () => dnsServers.filter((s) => s.protocol === "doh"),
+    [dnsServers],
+  );
+
+  const udpServers = useMemo(
+    () => dnsServers.filter((s) => s.protocol === "udp_tcp"),
+    [dnsServers],
+  );
 
   async function persistSettings(next: AppSettings) {
     try {
@@ -617,7 +690,11 @@ function App() {
 
   async function handleThemeChange(nextTheme: ThemePreference) {
     setThemePreference(nextTheme);
-    await persistSettings({ theme: nextTheme, autoFlushDns });
+    await persistSettings({
+      theme: nextTheme,
+      autoFlushDns,
+      selectedDnsServerId,
+    });
   }
 
   async function handleAutoFlushChange(nextAutoFlush: boolean) {
@@ -625,6 +702,16 @@ function App() {
     await persistSettings({
       theme: themePreference,
       autoFlushDns: nextAutoFlush,
+      selectedDnsServerId,
+    });
+  }
+
+  async function handleDnsServerChange(nextServerId: string) {
+    setSelectedDnsServerId(nextServerId);
+    await persistSettings({
+      theme: themePreference,
+      autoFlushDns,
+      selectedDnsServerId: nextServerId,
     });
   }
 
@@ -713,6 +800,157 @@ function App() {
       setRestoreError(extractErrorMessage(err));
     } finally {
       setRestoringBackup(false);
+    }
+  }
+
+  async function applyResolvedIp(
+    hostname: string,
+    record: DnsARecord,
+    serverName: string,
+  ): Promise<boolean> {
+    if (!history) return false;
+    try {
+      const result = await invoke<UpsertResult>("upsert_host_entry", {
+        document: history.present,
+        ip: record.ip,
+        hostname,
+        comment: null,
+      });
+      commitDocument(result.document);
+      setLookupMetaByEntryId((prev) => ({
+        ...prev,
+        [result.entry.id]: {
+          ttl: record.ttl,
+          serverName,
+          resolvedAt: new Date().toISOString(),
+        },
+      }));
+      const verb =
+        result.action === "added"
+          ? "Added"
+          : result.action === "reenabled"
+            ? "Re-enabled"
+            : "Updated";
+      setFeedbackBanner({
+        kind: "success",
+        message: `${verb} ${result.entry.hostname} → ${record.ip} (TTL ${record.ttl}s via ${serverName})`,
+      });
+      return true;
+    } catch (err) {
+      setFeedbackBanner({
+        kind: "error",
+        message: extractErrorMessage(err),
+      });
+      return false;
+    }
+  }
+
+  function handleOpenUrlModal() {
+    setEditDraft(null);
+    setUrlInput("");
+    setUrlLookupError(null);
+    setIsUrlModalOpen(true);
+  }
+
+  function handleCloseUrlModal() {
+    setIsUrlModalOpen(false);
+    setUrlLookupError(null);
+  }
+
+  async function handleUrlLookupSubmit(e: FormEvent) {
+    e.preventDefault();
+    if (!history || urlLookupLoading) return;
+
+    const trimmed = urlInput.trim();
+    if (!trimmed) {
+      setUrlLookupError("Enter a URL or domain name.");
+      return;
+    }
+
+    setUrlLookupLoading(true);
+    setUrlLookupError(null);
+    try {
+      const result = await invoke<DnsLookupResult>("lookup_dns_single", {
+        input: trimmed,
+        server: selectedDnsServer,
+      });
+
+      if (result.error || result.records.length === 0) {
+        setUrlLookupError(
+          result.error ?? "No IPv4 (A) records found for this hostname.",
+        );
+        return;
+      }
+
+      if (result.records.length === 1) {
+        const applied = await applyResolvedIp(
+          result.hostname,
+          result.records[0],
+          result.serverName,
+        );
+        if (applied) {
+          setIsUrlModalOpen(false);
+        }
+      } else {
+        setIsUrlModalOpen(false);
+        setIpPicker({
+          hostname: result.hostname,
+          serverName: result.serverName,
+          records: result.records,
+        });
+      }
+    } catch (err) {
+      setUrlLookupError(extractErrorMessage(err));
+    } finally {
+      setUrlLookupLoading(false);
+    }
+  }
+
+  async function handlePickIp(record: DnsARecord) {
+    if (!ipPicker) return;
+    const { hostname, serverName } = ipPicker;
+    setIpPicker(null);
+    await applyResolvedIp(hostname, record, serverName);
+  }
+
+  async function handleRelookupRow(entry: HostEntry) {
+    if (!history || relookupEntryId !== null) return;
+    setRelookupEntryId(entry.id);
+    setFeedbackBanner(null);
+    try {
+      const result = await invoke<DnsLookupResult>("lookup_dns_single", {
+        input: entry.hostname,
+        server: selectedDnsServer,
+      });
+
+      if (result.error || result.records.length === 0) {
+        setFeedbackBanner({
+          kind: "error",
+          message: `Re-lookup failed for ${entry.hostname}: ${result.error ?? "No IPv4 (A) records found."}`,
+        });
+        return;
+      }
+
+      if (result.records.length === 1) {
+        await applyResolvedIp(
+          result.hostname,
+          result.records[0],
+          result.serverName,
+        );
+      } else {
+        setIpPicker({
+          hostname: result.hostname,
+          serverName: result.serverName,
+          records: result.records,
+        });
+      }
+    } catch (err) {
+      setFeedbackBanner({
+        kind: "error",
+        message: `Re-lookup failed for ${entry.hostname}: ${extractErrorMessage(err)}`,
+      });
+    } finally {
+      setRelookupEntryId(null);
     }
   }
 
@@ -1038,6 +1276,14 @@ function App() {
                 <button
                   type="button"
                   className="btn"
+                  onClick={handleOpenUrlModal}
+                  disabled={viewMode === "raw"}
+                >
+                  Add from URL
+                </button>
+                <button
+                  type="button"
+                  className="btn"
                   onClick={() => void handleRemoveDuplicatesClick()}
                   disabled={loadingDedup || saving || viewMode === "raw"}
                 >
@@ -1140,6 +1386,22 @@ function App() {
                 Raw Text View
               </button>
             </div>
+          </div>
+        )}
+
+        {!loading && !error && feedbackBanner && (
+          <div
+            className={`feedback-banner ${feedbackBanner.kind === "error" ? "feedback-error" : "feedback-success"}`}
+            role={feedbackBanner.kind === "error" ? "alert" : "status"}
+          >
+            <span>{feedbackBanner.message}</span>
+            <button
+              type="button"
+              className="btn btn-sm"
+              onClick={() => setFeedbackBanner(null)}
+            >
+              Dismiss
+            </button>
           </div>
         )}
 
@@ -1500,6 +1762,12 @@ function App() {
                         <>
                           <td className="col-ip mono">
                             <div>{entry.ip}</div>
+                            {lookupMetaByEntryId[entry.id] && (
+                              <div className="lookup-meta">
+                                TTL {lookupMetaByEntryId[entry.id].ttl}s ·{" "}
+                                {lookupMetaByEntryId[entry.id].serverName}
+                              </div>
+                            )}
                             {ipError && (
                               <div className="cell-error">{ipError.message}</div>
                             )}
@@ -1536,6 +1804,18 @@ function App() {
                           </td>
                           <td className="col-actions">
                             <div className="row-actions">
+                              <button
+                                type="button"
+                                className="btn btn-sm"
+                                aria-label={`Re-lookup ${entry.hostname}`}
+                                title={`Re-lookup IP using ${selectedDnsServer.name}`}
+                                disabled={relookupEntryId !== null}
+                                onClick={() => void handleRelookupRow(entry)}
+                              >
+                                {relookupEntryId === entry.id
+                                  ? "..."
+                                  : "Re-lookup"}
+                              </button>
                               <button
                                 type="button"
                                 className="btn btn-sm"
@@ -1838,6 +2118,145 @@ function App() {
                 disabled={!selectedBackupId || restoringBackup || loadingBackups}
               >
                 Restore
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {isUrlModalOpen && (
+        <div
+          className="modal-backdrop"
+          onKeyDown={(e) => {
+            if (e.key === "Escape") handleCloseUrlModal();
+          }}
+        >
+          <div
+            className="modal-dialog"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="add-url-title"
+          >
+            <h2 id="add-url-title" className="modal-title">
+              Add from URL
+            </h2>
+            <form onSubmit={handleUrlLookupSubmit} className="modal-form">
+              <div className="form-field">
+                <label htmlFor="url-lookup-input">URL or Domain</label>
+                <input
+                  id="url-lookup-input"
+                  type="text"
+                  className="mono"
+                  placeholder="https://example.com/path or example.com"
+                  value={urlInput}
+                  onChange={(e) => setUrlInput(e.target.value)}
+                  autoFocus
+                />
+              </div>
+              <div className="form-field">
+                <label htmlFor="dns-server-select">DNS Server</label>
+                <select
+                  id="dns-server-select"
+                  value={selectedDnsServer.id}
+                  onChange={(e) => void handleDnsServerChange(e.target.value)}
+                >
+                  <optgroup label="DNS-over-HTTPS (DoH)">
+                    {dohServers.map((server) => (
+                      <option key={server.id} value={server.id}>
+                        {server.name}
+                      </option>
+                    ))}
+                  </optgroup>
+                  <optgroup label="Standard DNS (UDP/TCP :53)">
+                    {udpServers.map((server) => (
+                      <option key={server.id} value={server.id}>
+                        {server.name}
+                      </option>
+                    ))}
+                  </optgroup>
+                </select>
+              </div>
+
+              {urlLookupError && (
+                <div className="form-error" role="alert">
+                  {urlLookupError}
+                </div>
+              )}
+
+              <div className="modal-actions">
+                <button
+                  type="button"
+                  className="btn"
+                  onClick={handleCloseUrlModal}
+                  disabled={urlLookupLoading}
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  className="btn btn-primary"
+                  disabled={urlLookupLoading}
+                >
+                  {urlLookupLoading ? "Looking up..." : "Lookup"}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {ipPicker && (
+        <div
+          className="modal-backdrop"
+          onKeyDown={(e) => {
+            if (e.key === "Escape") setIpPicker(null);
+          }}
+        >
+          <div
+            className="modal-dialog"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="ip-picker-title"
+          >
+            <h2 id="ip-picker-title" className="modal-title">
+              Select IP Address
+            </h2>
+            <p className="modal-description">
+              Multiple IPv4 records returned for{" "}
+              <strong className="mono">{ipPicker.hostname}</strong> via{" "}
+              {ipPicker.serverName}.
+            </p>
+            <ul className="ip-picker-list">
+              {ipPicker.records.map((record) => (
+                <li key={record.ip} className="ip-picker-item">
+                  <div>
+                    <div className="mono">{record.ip}</div>
+                    <div className="lookup-meta">TTL {record.ttl}s</div>
+                  </div>
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    onClick={() => void handlePickIp(record)}
+                  >
+                    Select
+                  </button>
+                </li>
+              ))}
+            </ul>
+            <div className="modal-actions">
+              <button
+                type="button"
+                className="btn"
+                onClick={() => setIpPicker(null)}
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                className="btn btn-primary"
+                onClick={() => void handlePickIp(ipPicker.records[0])}
+              >
+                Use First IP
               </button>
             </div>
           </div>
