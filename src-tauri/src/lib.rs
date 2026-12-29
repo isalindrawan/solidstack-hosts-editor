@@ -1,9 +1,13 @@
+pub mod backup;
+pub mod flusher;
 pub mod hosts;
 pub mod service;
 pub mod settings;
 
+use crate::backup::{BackupContent, BackupEntry};
+use crate::flusher::DnsFlushResult;
 use crate::hosts::{DedupPreview, HostsDocument, ParseRawResult, UpsertResult};
-use crate::service::{AppService, LoadedHosts, SaveError, SavedHosts};
+use crate::service::{AppService, LoadedHosts, RestoredBackup, SaveError, SavedHosts};
 use crate::settings::AppSettings;
 use std::path::PathBuf;
 use tauri::State;
@@ -17,9 +21,33 @@ fn load_hosts(path: Option<String>, state: State<'_, AppService>) -> Result<Load
 fn save_hosts(
     path: String,
     document: HostsDocument,
+    flush_dns: Option<bool>,
     state: State<'_, AppService>,
 ) -> Result<SavedHosts, SaveError> {
-    state.save_hosts(PathBuf::from(path), &document)
+    state.save_hosts(PathBuf::from(path), &document, flush_dns)
+}
+
+#[tauri::command]
+fn list_backups(state: State<'_, AppService>) -> Result<Vec<BackupEntry>, String> {
+    state.list_backups()
+}
+
+#[tauri::command]
+fn read_backup(backup_id: String, state: State<'_, AppService>) -> Result<BackupContent, String> {
+    state.read_backup(&backup_id)
+}
+
+#[tauri::command]
+fn restore_backup(
+    backup_id: String,
+    state: State<'_, AppService>,
+) -> Result<RestoredBackup, String> {
+    state.restore_backup(&backup_id)
+}
+
+#[tauri::command]
+fn flush_dns(state: State<'_, AppService>) -> DnsFlushResult {
+    state.flush_dns()
 }
 
 #[tauri::command]
@@ -75,6 +103,10 @@ pub fn run() {
             save_hosts,
             serialize_hosts,
             parse_raw_hosts,
+            list_backups,
+            read_backup,
+            restore_backup,
+            flush_dns,
             upsert_host_entry,
             preview_deduplication,
             load_settings,

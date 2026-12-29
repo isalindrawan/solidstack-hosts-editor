@@ -1496,3 +1496,218 @@ describe("App (Ticket 06: Duplicate & Conflict Removal with Preview Dialog)", ()
     expect(screen.getByText(/unsaved changes/i)).toBeInTheDocument();
   });
 });
+
+describe("App (Ticket 04: Auto-Backup Restore Dialog & DNS Cache Flush)", () => {
+  beforeEach(() => {
+    mockMatchMedia(false);
+    delete document.documentElement.dataset.theme;
+  });
+
+  afterEach(() => {
+    clearMocks();
+  });
+
+  it("opens Restore Backup dialog, previews backups, and restores the selected backup", async () => {
+    const readIds: string[] = [];
+    const restoredIds: string[] = [];
+
+    const backups = [
+      {
+        id: "hosts-20261229-071500-000-0002",
+        filename: "hosts-20261229-071500-000-0002.bak",
+        sourcePath: SYSTEM_HOSTS_PATH,
+        createdAt: "2026-12-29T07:15:00.000Z",
+        sizeBytes: 42,
+      },
+      {
+        id: "hosts-20261229-071000-000-0001",
+        filename: "hosts-20261229-071000-000-0001.bak",
+        sourcePath: SYSTEM_HOSTS_PATH,
+        createdAt: "2026-12-29T07:10:00.000Z",
+        sizeBytes: 38,
+      },
+    ];
+
+    mockIPC((cmd, args) => {
+      if (cmd === "load_hosts") {
+        return makeInitialHosts();
+      }
+      if (cmd === "load_settings") {
+        return { theme: "system", autoFlushDns: true };
+      }
+      if (cmd === "list_backups") {
+        return backups;
+      }
+      if (cmd === "read_backup") {
+        const { backupId } = args as { backupId: string };
+        readIds.push(backupId);
+        const backup = backups.find((b) => b.id === backupId)!;
+        const rawText =
+          backupId === backups[0].id
+            ? "10.0.0.20\tnewest-backup.local\r\n"
+            : "10.0.0.10\tolder-backup.local\r\n";
+        return { backup, rawText };
+      }
+      if (cmd === "restore_backup") {
+        const { backupId } = args as { backupId: string };
+        restoredIds.push(backupId);
+        return {
+          path: SYSTEM_HOSTS_PATH,
+          isSystemHosts: true,
+          rawText: "10.0.0.10\tolder-backup.local\r\n",
+          backupId,
+          flushResult: {
+            success: true,
+            message: "Successfully flushed the DNS Resolver Cache.",
+          },
+          document: {
+            nodes: [
+              {
+                kind: "entry",
+                id: "entry-1",
+                enabled: true,
+                ip: "10.0.0.10",
+                hostname: "older-backup.local",
+                comment: null,
+              },
+            ],
+          },
+        };
+      }
+      return null;
+    });
+
+    render(<App />);
+    expect(await screen.findByText("localhost")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: /restore backup/i }));
+
+    const dialog = await screen.findByRole("dialog", { name: /restore backup/i });
+    expect(
+      await within(dialog).findByText("10.0.0.20\tnewest-backup.local", {
+        normalizer: (s) => s.trim(),
+      }),
+    ).toBeInTheDocument();
+    expect(readIds).toEqual([backups[0].id]);
+
+    // Select the older backup and verify preview updates
+    fireEvent.click(within(dialog).getByRole("button", { name: /2026-12-29T07:10:00/i }));
+    expect(
+      await within(dialog).findByText("10.0.0.10\tolder-backup.local", {
+        normalizer: (s) => s.trim(),
+      }),
+    ).toBeInTheDocument();
+    expect(readIds).toEqual([backups[0].id, backups[1].id]);
+
+    // Restore the selected backup
+    fireEvent.click(within(dialog).getByRole("button", { name: /^restore$/i }));
+
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog", { name: /restore backup/i })).not.toBeInTheDocument();
+    });
+    expect(restoredIds).toEqual([backups[1].id]);
+    expect(await screen.findByText("older-backup.local")).toBeInTheDocument();
+    expect(screen.queryByText("localhost")).not.toBeInTheDocument();
+    expect(screen.getByText(/successfully flushed the dns resolver cache/i)).toBeInTheDocument();
+  });
+
+  it("persists Auto-flush DNS on Save toggle and passes flushDns to save_hosts", async () => {
+    const savedSettings: Array<{ theme: string; autoFlushDns: boolean }> = [];
+    const saveFlushFlags: Array<boolean | undefined> = [];
+
+    mockIPC((cmd, args) => {
+      if (cmd === "load_hosts") {
+        return makeInitialHosts();
+      }
+      if (cmd === "load_settings") {
+        return { theme: "system", autoFlushDns: true };
+      }
+      if (cmd === "save_settings") {
+        const payload = args as { settings: { theme: string; autoFlushDns: boolean } };
+        savedSettings.push(payload.settings);
+        return payload.settings;
+      }
+      if (cmd === "save_hosts") {
+        const payload = args as { path: string; flushDns?: boolean };
+        saveFlushFlags.push(payload.flushDns);
+        return {
+          path: payload.path,
+          isSystemHosts: true,
+          rawText: "",
+          backup: null,
+          flushResult: payload.flushDns
+            ? { success: true, message: "Successfully flushed the DNS Resolver Cache." }
+            : null,
+        };
+      }
+      return null;
+    });
+
+    render(<App />);
+    expect(await screen.findByText("localhost")).toBeInTheDocument();
+
+    const autoFlushCheckbox = screen.getByLabelText(/auto-flush dns on save/i);
+    expect(autoFlushCheckbox).toBeChecked();
+
+    // Save with auto-flush enabled -> passes flushDns: true and shows feedback
+    fireEvent.click(screen.getByRole("button", { name: /^save$/i }));
+    await waitFor(() => {
+      expect(saveFlushFlags).toEqual([true]);
+    });
+    expect(screen.getByText(/successfully flushed the dns resolver cache/i)).toBeInTheDocument();
+
+    // Disable auto-flush -> persists setting
+    fireEvent.click(autoFlushCheckbox);
+    expect(autoFlushCheckbox).not.toBeChecked();
+    await waitFor(() => {
+      expect(savedSettings).toContainEqual({ theme: "system", autoFlushDns: false });
+    });
+
+    // Save again -> passes flushDns: false
+    fireEvent.click(screen.getByRole("button", { name: /^save$/i }));
+    await waitFor(() => {
+      expect(saveFlushFlags).toEqual([true, false]);
+    });
+  });
+
+  it("supports manual Flush DNS button with success and error feedback", async () => {
+    let flushCall = 0;
+
+    mockIPC((cmd) => {
+      if (cmd === "load_hosts") {
+        return makeInitialHosts();
+      }
+      if (cmd === "load_settings") {
+        return { theme: "system", autoFlushDns: true };
+      }
+      if (cmd === "flush_dns") {
+        flushCall += 1;
+        if (flushCall === 1) {
+          return {
+            success: true,
+            message: "Successfully flushed the DNS Resolver Cache.",
+          };
+        }
+        return {
+          success: false,
+          message: "DNS flush failed: access denied",
+        };
+      }
+      return null;
+    });
+
+    render(<App />);
+    expect(await screen.findByText("localhost")).toBeInTheDocument();
+
+    const flushBtn = screen.getByRole("button", { name: /^flush dns$/i });
+    fireEvent.click(flushBtn);
+
+    expect(
+      await screen.findByText(/successfully flushed the dns resolver cache/i),
+    ).toBeInTheDocument();
+
+    fireEvent.click(flushBtn);
+
+    expect(await screen.findByText(/dns flush failed: access denied/i)).toBeInTheDocument();
+  });
+});

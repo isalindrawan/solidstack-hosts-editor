@@ -12,14 +12,18 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import { open, save } from "@tauri-apps/plugin-dialog";
 import type {
   AppSettings,
+  BackupContent,
+  BackupEntry,
   DedupPreview,
   DedupRemovalReason,
+  DnsFlushResult,
   EditorView,
   HostEntry,
   HostsDocument,
   LoadedHosts,
   ParseRawResult,
   RawSyntaxError,
+  RestoredBackup,
   SavedHosts,
   ThemePreference,
   UpsertResult,
@@ -125,6 +129,23 @@ function App() {
   const [error, setError] = useState<string | null>(null);
   const [themePreference, setThemePreference] =
     useState<ThemePreference>("system");
+  const [autoFlushDns, setAutoFlushDns] = useState(true);
+  const [flushingDns, setFlushingDns] = useState(false);
+  const [statusNotice, setStatusNotice] = useState<{
+    kind: "success" | "error";
+    message: string;
+  } | null>(null);
+
+  const [isRestoreOpen, setIsRestoreOpen] = useState(false);
+  const [backups, setBackups] = useState<BackupEntry[]>([]);
+  const [loadingBackups, setLoadingBackups] = useState(false);
+  const [selectedBackupId, setSelectedBackupId] = useState<string | null>(null);
+  const [backupPreview, setBackupPreview] = useState<BackupContent | null>(
+    null,
+  );
+  const [loadingPreview, setLoadingPreview] = useState(false);
+  const [restoringBackup, setRestoringBackup] = useState(false);
+  const [restoreError, setRestoreError] = useState<string | null>(null);
 
   const [editDraft, setEditDraft] = useState<EditDraft | null>(null);
   const [isAddOpen, setIsAddOpen] = useState(false);
@@ -220,6 +241,9 @@ function App() {
 
       if (settingsResult.status === "fulfilled" && settingsResult.value) {
         setThemePreference(settingsResult.value.theme);
+        if (typeof settingsResult.value.autoFlushDns === "boolean") {
+          setAutoFlushDns(settingsResult.value.autoFlushDns);
+        }
       }
 
       if (hostsResult.status === "fulfilled") {
@@ -430,6 +454,7 @@ function App() {
         const saved = await invoke<SavedHosts>("save_hosts", {
           path: targetPath,
           document: docToSave,
+          flushDns: autoFlushDns,
         });
         setFileMeta({
           path: saved.path,
@@ -438,6 +463,12 @@ function App() {
         setSavedDocument(docToSave);
         if (viewMode === "raw") {
           setRawBaselineText(rawText);
+        }
+        if (saved.flushResult) {
+          setStatusNotice({
+            kind: saved.flushResult.success ? "success" : "error",
+            message: saved.flushResult.message,
+          });
         }
         return true;
       } catch (err) {
@@ -451,7 +482,7 @@ function App() {
         setSaving(false);
       }
     },
-    [history, rawText, saving, syncRawToDocument, viewMode],
+    [autoFlushDns, history, rawText, saving, syncRawToDocument, viewMode],
   );
 
   const handleSaveClick = useCallback(() => {
@@ -538,7 +569,12 @@ function App() {
 
   useEffect(() => {
     function onKeyDown(e: globalThis.KeyboardEvent) {
-      if (isAddOpen || pendingUnsavedAction !== null || dedupPreview !== null)
+      if (
+        isAddOpen ||
+        isRestoreOpen ||
+        pendingUnsavedAction !== null ||
+        dedupPreview !== null
+      )
         return;
       if (!(e.ctrlKey || e.metaKey) || e.altKey) return;
 
@@ -566,18 +602,117 @@ function App() {
     handleRedo,
     handleSaveClick,
     isAddOpen,
+    isRestoreOpen,
     pendingUnsavedAction,
     dedupPreview,
   ]);
 
+  async function persistSettings(next: AppSettings) {
+    try {
+      await invoke<AppSettings>("save_settings", { settings: next });
+    } catch {
+      // Setting still applies in-memory even if persisting settings fails.
+    }
+  }
+
   async function handleThemeChange(nextTheme: ThemePreference) {
     setThemePreference(nextTheme);
+    await persistSettings({ theme: nextTheme, autoFlushDns });
+  }
+
+  async function handleAutoFlushChange(nextAutoFlush: boolean) {
+    setAutoFlushDns(nextAutoFlush);
+    await persistSettings({
+      theme: themePreference,
+      autoFlushDns: nextAutoFlush,
+    });
+  }
+
+  async function handleFlushDns() {
+    if (flushingDns) return;
+    setFlushingDns(true);
     try {
-      await invoke<AppSettings>("save_settings", {
-        settings: { theme: nextTheme },
+      const result = await invoke<DnsFlushResult>("flush_dns");
+      setStatusNotice({
+        kind: result.success ? "success" : "error",
+        message: result.message,
       });
-    } catch {
-      // Theme still applies in-memory even if persisting settings fails.
+    } catch (err) {
+      setStatusNotice({
+        kind: "error",
+        message: extractErrorMessage(err),
+      });
+    } finally {
+      setFlushingDns(false);
+    }
+  }
+
+  async function loadBackupPreview(backupId: string) {
+    setSelectedBackupId(backupId);
+    setLoadingPreview(true);
+    setRestoreError(null);
+    try {
+      const content = await invoke<BackupContent>("read_backup", { backupId });
+      setBackupPreview(content);
+    } catch (err) {
+      setBackupPreview(null);
+      setRestoreError(extractErrorMessage(err));
+    } finally {
+      setLoadingPreview(false);
+    }
+  }
+
+  async function handleOpenRestore() {
+    setIsRestoreOpen(true);
+    setLoadingBackups(true);
+    setRestoreError(null);
+    setBackupPreview(null);
+    setSelectedBackupId(null);
+    try {
+      const list = await invoke<BackupEntry[]>("list_backups");
+      setBackups(list);
+      if (list.length > 0) {
+        await loadBackupPreview(list[0].id);
+      }
+    } catch (err) {
+      setBackups([]);
+      setRestoreError(extractErrorMessage(err));
+    } finally {
+      setLoadingBackups(false);
+    }
+  }
+
+  function handleCloseRestore() {
+    if (restoringBackup) return;
+    setIsRestoreOpen(false);
+    setRestoreError(null);
+  }
+
+  async function handleConfirmRestore() {
+    if (!selectedBackupId || restoringBackup) return;
+    setRestoringBackup(true);
+    setRestoreError(null);
+    try {
+      const restored = await invoke<RestoredBackup>("restore_backup", {
+        backupId: selectedBackupId,
+      });
+      applyLoadedHosts(restored);
+      setIsRestoreOpen(false);
+      if (restored.flushResult) {
+        setStatusNotice({
+          kind: restored.flushResult.success ? "success" : "error",
+          message: `Backup restored. ${restored.flushResult.message}`,
+        });
+      } else {
+        setStatusNotice({
+          kind: "success",
+          message: `Backup ${restored.backupId} restored.`,
+        });
+      }
+    } catch (err) {
+      setRestoreError(extractErrorMessage(err));
+    } finally {
+      setRestoringBackup(false);
     }
   }
 
@@ -875,6 +1010,22 @@ function App() {
                 >
                   Save As
                 </button>
+                <button
+                  type="button"
+                  className="btn"
+                  onClick={() => void handleOpenRestore()}
+                  disabled={saving}
+                >
+                  Restore Backup
+                </button>
+                <button
+                  type="button"
+                  className="btn"
+                  onClick={() => void handleFlushDns()}
+                  disabled={flushingDns}
+                >
+                  Flush DNS
+                </button>
                 <span className="toolbar-divider" aria-hidden="true" />
                 <button
                   type="button"
@@ -913,6 +1064,15 @@ function App() {
               </>
             )}
           </div>
+
+          <label className="auto-flush-control">
+            <input
+              type="checkbox"
+              checked={autoFlushDns}
+              onChange={(e) => void handleAutoFlushChange(e.target.checked)}
+            />
+            <span>Auto-flush DNS on Save</span>
+          </label>
 
           <label className="theme-control" htmlFor="theme-select">
             <span>Theme</span>
@@ -980,6 +1140,27 @@ function App() {
                 Raw Text View
               </button>
             </div>
+          </div>
+        )}
+
+        {!loading && !error && statusNotice && (
+          <div
+            className={
+              statusNotice.kind === "success"
+                ? "notice-banner notice-success"
+                : "notice-banner notice-error"
+            }
+            role={statusNotice.kind === "error" ? "alert" : "status"}
+          >
+            <span>{statusNotice.message}</span>
+            <button
+              type="button"
+              className="btn btn-sm"
+              aria-label="Dismiss notification"
+              onClick={() => setStatusNotice(null)}
+            >
+              Dismiss
+            </button>
           </div>
         )}
 
@@ -1561,6 +1742,102 @@ function App() {
               >
                 Remove {dedupPreview.totalRemoved}{" "}
                 {dedupPreview.totalRemoved === 1 ? "Entry" : "Entries"}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {isRestoreOpen && (
+        <div
+          className="modal-backdrop"
+          onKeyDown={(e) => {
+            if (e.key === "Escape") handleCloseRestore();
+          }}
+        >
+          <div
+            className="modal-dialog modal-dialog-wide"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="restore-backup-title"
+          >
+            <h2 id="restore-backup-title" className="modal-title">
+              Restore Backup
+            </h2>
+
+            {restoreError && (
+              <div className="form-error" role="alert">
+                {restoreError}
+              </div>
+            )}
+
+            {loadingBackups ? (
+              <div className="modal-description" role="status">
+                Loading backups...
+              </div>
+            ) : backups.length === 0 ? (
+              <div className="modal-description">
+                No backups available yet. Backups are created automatically when
+                you save changes.
+              </div>
+            ) : (
+              <div className="restore-layout">
+                <div className="backup-list" role="list">
+                  {backups.map((backup) => (
+                    <button
+                      key={backup.id}
+                      type="button"
+                      className={
+                        selectedBackupId === backup.id
+                          ? "backup-item backup-item-selected"
+                          : "backup-item"
+                      }
+                      onClick={() => void loadBackupPreview(backup.id)}
+                    >
+                      <span className="backup-timestamp mono">
+                        {backup.createdAt || backup.filename}
+                      </span>
+                      <span className="backup-meta">
+                        {backup.sizeBytes} bytes
+                        {backup.sourcePath ? ` · ${backup.sourcePath}` : ""}
+                      </span>
+                    </button>
+                  ))}
+                </div>
+
+                <div className="backup-preview">
+                  <div className="backup-preview-header">Preview</div>
+                  {loadingPreview ? (
+                    <div className="modal-description">Loading preview...</div>
+                  ) : backupPreview ? (
+                    <pre className="backup-preview-code mono">
+                      {backupPreview.rawText}
+                    </pre>
+                  ) : (
+                    <div className="modal-description">
+                      Select a backup to preview its contents.
+                    </div>
+                  )}
+                </div>
+              </div>
+            )}
+
+            <div className="modal-actions">
+              <button
+                type="button"
+                className="btn"
+                onClick={handleCloseRestore}
+                disabled={restoringBackup}
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                className="btn btn-primary"
+                onClick={() => void handleConfirmRestore()}
+                disabled={!selectedBackupId || restoringBackup || loadingBackups}
+              >
+                Restore
               </button>
             </div>
           </div>
