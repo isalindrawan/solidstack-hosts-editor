@@ -1,7 +1,7 @@
 use crate::backup::{BackupContent, BackupEntry, BackupManager};
 use crate::dns::{
-    builtin_dns_servers, extract_hostname_from_input, DnsLookupResult, DnsResolver, DnsServer,
-    NativeDnsResolver,
+    builtin_dns_servers, extract_hostname_from_input, validate_custom_dns_server, DnsLookupResult,
+    DnsResolver, DnsServer, NativeDnsResolver, DEFAULT_DNS_SERVER_ID,
 };
 use crate::flusher::{DnsFlushResult, DnsFlusher, WindowsDnsFlusher};
 use crate::hosts::{
@@ -10,6 +10,7 @@ use crate::hosts::{
 };
 use crate::settings::AppSettings;
 use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
 use std::fs::{self, File};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -262,6 +263,19 @@ impl AppService {
     }
 
     pub fn lookup_dns_single(&self, input: &str, server: &DnsServer) -> DnsLookupResult {
+        if !server.builtin {
+            if let Err(err) = validate_custom_dns_server(server) {
+                return DnsLookupResult {
+                    input: input.to_string(),
+                    hostname: String::new(),
+                    records: Vec::new(),
+                    server_id: server.id.clone(),
+                    server_name: server.name.clone(),
+                    error: Some(err),
+                };
+            }
+        }
+
         let hostname = match extract_hostname_from_input(input) {
             Ok(h) => h,
             Err(err) => {
@@ -311,17 +325,62 @@ impl AppService {
         }
         let raw = fs::read_to_string(&settings_path)
             .map_err(|e| format!("Failed to read settings: {}", e))?;
-        serde_json::from_str(&raw).map_err(|e| format!("Failed to parse settings: {}", e))
+        let mut settings: AppSettings =
+            serde_json::from_str(&raw).map_err(|e| format!("Failed to parse settings: {}", e))?;
+
+        let valid_selected = builtin_dns_servers()
+            .iter()
+            .chain(settings.custom_dns_servers.iter())
+            .any(|s| s.id == settings.selected_dns_server_id);
+        if !valid_selected {
+            settings.selected_dns_server_id = DEFAULT_DNS_SERVER_ID.to_string();
+        }
+
+        Ok(settings)
     }
 
     pub fn save_settings(&self, settings: &AppSettings) -> Result<AppSettings, String> {
+        let mut normalized = settings.clone();
+        let builtin_ids: HashSet<String> = builtin_dns_servers()
+            .into_iter()
+            .map(|s| s.id)
+            .collect();
+        let mut custom_ids = HashSet::new();
+
+        for server in &mut normalized.custom_dns_servers {
+            server.id = server.id.trim().to_string();
+            server.name = server.name.trim().to_string();
+            server.endpoint = server.endpoint.trim().to_string();
+            server.builtin = false;
+
+            if server.id.is_empty() {
+                return Err("Custom DNS server ID is required.".to_string());
+            }
+            if builtin_ids.contains(&server.id) {
+                return Err(format!(
+                    "Custom DNS server ID '{}' conflicts with a built-in preset.",
+                    server.id
+                ));
+            }
+            if !custom_ids.insert(server.id.clone()) {
+                return Err(format!("Duplicate custom DNS server ID '{}'.", server.id));
+            }
+            validate_custom_dns_server(server)?;
+        }
+
+        if !builtin_ids.contains(&normalized.selected_dns_server_id)
+            && !custom_ids.contains(&normalized.selected_dns_server_id)
+        {
+            normalized.selected_dns_server_id = DEFAULT_DNS_SERVER_ID.to_string();
+        }
+
         fs::create_dir_all(&self.app_data_dir)
             .map_err(|e| format!("Failed to create settings directory: {}", e))?;
-        let json = serde_json::to_string_pretty(settings)
+        let json = serde_json::to_string_pretty(&normalized)
             .map_err(|e| format!("Failed to serialize settings: {}", e))?;
         fs::write(self.settings_path(), json)
             .map_err(|e| format!("Failed to write settings: {}", e))?;
-        Ok(settings.clone())
+        Ok(normalized)
     }
 
     fn settings_path(&self) -> PathBuf {

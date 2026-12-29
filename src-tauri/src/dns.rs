@@ -2,7 +2,7 @@ use crate::hosts::is_valid_hostname;
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::io::{Read, Write};
-use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpStream, ToSocketAddrs, UdpSocket};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpStream, ToSocketAddrs, UdpSocket};
 use std::sync::atomic::{AtomicU16, Ordering};
 use std::time::Duration;
 
@@ -106,6 +106,97 @@ pub fn builtin_dns_servers() -> Vec<DnsServer> {
             builtin: true,
         },
     ]
+}
+
+pub fn validate_custom_dns_server(server: &DnsServer) -> Result<(), String> {
+    if server.name.trim().is_empty() {
+        return Err("Server name is required.".to_string());
+    }
+
+    let endpoint = server.endpoint.trim();
+    if endpoint.is_empty() {
+        return Err("Server endpoint is required.".to_string());
+    }
+
+    match server.protocol {
+        DnsProtocol::Doh => validate_doh_endpoint(endpoint),
+        DnsProtocol::UdpTcp => validate_udp_tcp_endpoint(endpoint),
+    }
+}
+
+fn validate_doh_endpoint(endpoint: &str) -> Result<(), String> {
+    if endpoint.len() <= 8 || !endpoint[..8].eq_ignore_ascii_case("https://") {
+        return Err("DoH endpoint must be an HTTPS URL starting with https://.".to_string());
+    }
+    if endpoint.chars().any(char::is_whitespace) {
+        return Err("DoH endpoint cannot contain spaces.".to_string());
+    }
+
+    let rest = &endpoint[8..];
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    if authority.is_empty() || authority.contains('@') {
+        return Err("DoH endpoint must include a valid host.".to_string());
+    }
+
+    if let Some(after_open) = authority.strip_prefix('[') {
+        let Some((ipv6_str, remainder)) = after_open.split_once(']') else {
+            return Err("Malformed IPv6 host in DoH endpoint.".to_string());
+        };
+        if ipv6_str.parse::<Ipv6Addr>().is_err() {
+            return Err("Invalid IPv6 host in DoH endpoint.".to_string());
+        }
+        if !remainder.is_empty() {
+            let Some(port_str) = remainder.strip_prefix(':') else {
+                return Err("Malformed port in DoH endpoint.".to_string());
+            };
+            validate_port(port_str)?;
+        }
+        return Ok(());
+    }
+
+    let host = if let Some((host_part, port_str)) = authority.split_once(':') {
+        validate_port(port_str)?;
+        host_part
+    } else {
+        authority
+    };
+
+    if host.is_empty() || (host.parse::<Ipv4Addr>().is_err() && !is_valid_hostname(host)) {
+        return Err(format!("Invalid host '{}' in DoH endpoint.", host));
+    }
+
+    Ok(())
+}
+
+fn validate_udp_tcp_endpoint(endpoint: &str) -> Result<(), String> {
+    if let Ok(addr) = endpoint.parse::<SocketAddr>() {
+        if addr.port() == 0 {
+            return Err("Port must be between 1 and 65535.".to_string());
+        }
+        return Ok(());
+    }
+
+    if endpoint.parse::<IpAddr>().is_ok() {
+        return Ok(());
+    }
+
+    if let Some(inner) = endpoint.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
+        if inner.parse::<Ipv6Addr>().is_ok() {
+            return Ok(());
+        }
+    }
+
+    Err(
+        "UDP/TCP endpoint must be a valid IPv4 or IPv6 address with optional :port (e.g. 1.1.1.1 or 1.1.1.1:53)."
+            .to_string(),
+    )
+}
+
+fn validate_port(port_str: &str) -> Result<u16, String> {
+    match port_str.parse::<u16>() {
+        Ok(port) if port > 0 => Ok(port),
+        _ => Err("Port must be between 1 and 65535.".to_string()),
+    }
 }
 
 pub fn extract_hostname_from_input(input: &str) -> Result<String, String> {
@@ -458,6 +549,11 @@ fn parse_dns_socket_addr(endpoint: &str) -> Result<SocketAddr, String> {
     }
     if let Ok(ip) = trimmed.parse::<IpAddr>() {
         return Ok(SocketAddr::new(ip, 53));
+    }
+    if let Some(inner) = trimmed.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
+        if let Ok(v6) = inner.parse::<Ipv6Addr>() {
+            return Ok(SocketAddr::new(IpAddr::V6(v6), 53));
+        }
     }
     let with_port = if trimmed.contains(':') {
         trimmed.to_string()

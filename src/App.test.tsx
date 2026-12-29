@@ -1989,3 +1989,315 @@ describe("App (Ticket 08: DNS Lookup Presets, Single Add from URL & Row Re-looku
     });
   });
 });
+
+describe("App (Ticket 09: Custom DNS Server Management & Persistence)", () => {
+  beforeEach(() => {
+    mockMatchMedia(false);
+    delete document.documentElement.dataset.theme;
+  });
+
+  afterEach(() => {
+    clearMocks();
+  });
+
+  it("adds custom DoH and UDP/TCP servers, protects presets, persists via save_settings, and uses custom server for lookup", async () => {
+    const savedSettingsCalls: Array<{
+      theme: string;
+      autoFlushDns: boolean;
+      selectedDnsServerId?: string;
+      customDnsServers?: Array<{
+        id: string;
+        name: string;
+        protocol: string;
+        endpoint: string;
+        builtin: boolean;
+      }>;
+    }> = [];
+    const lookupServers: Array<{ id: string; name: string; protocol: string; endpoint: string }> =
+      [];
+
+    mockIPC((cmd, args) => {
+      if (cmd === "load_hosts") {
+        return makeInitialHosts();
+      }
+      if (cmd === "load_settings") {
+        return {
+          theme: "system",
+          autoFlushDns: true,
+          selectedDnsServerId: "cloudflare-doh",
+          customDnsServers: [],
+        };
+      }
+      if (cmd === "save_settings") {
+        const payload = args as { settings: (typeof savedSettingsCalls)[number] };
+        savedSettingsCalls.push(payload.settings);
+        return payload.settings;
+      }
+      if (cmd === "lookup_dns_single") {
+        const payload = args as {
+          input: string;
+          server: { id: string; name: string; protocol: string; endpoint: string };
+        };
+        lookupServers.push(payload.server);
+        return {
+          input: payload.input,
+          hostname: "corp.internal",
+          records: [{ ip: "10.20.30.40", ttl: 120 }],
+          serverId: payload.server.id,
+          serverName: payload.server.name,
+          error: null,
+        };
+      }
+      if (cmd === "upsert_host_entry") {
+        const payload = args as {
+          document: HostsDocument;
+          ip: string;
+          hostname: string;
+          comment: string | null;
+        };
+        return mockUpsertInMemory(
+          payload.document,
+          payload.ip,
+          payload.hostname,
+          payload.comment,
+        );
+      }
+      return null;
+    });
+
+    render(<App />);
+    expect(await screen.findByText("localhost")).toBeInTheDocument();
+
+    // Open Add from URL modal -> click Manage DNS Servers
+    fireEvent.click(screen.getByRole("button", { name: /add from url/i }));
+    const urlDialog = screen.getByRole("dialog", { name: /add from url/i });
+    fireEvent.click(within(urlDialog).getByRole("button", { name: /manage dns servers/i }));
+
+    const manager = await screen.findByRole("dialog", { name: /manage dns servers/i });
+
+    // Built-in presets are listed read-only with no delete buttons
+    expect(within(manager).getByText("Cloudflare (DoH)")).toBeInTheDocument();
+    expect(
+      within(manager).queryByRole("button", { name: /delete cloudflare \(doh\)/i }),
+    ).not.toBeInTheDocument();
+
+    // Add custom DoH server
+    fireEvent.change(within(manager).getByLabelText(/server name/i), {
+      target: { value: "NextDNS Personal" },
+    });
+    fireEvent.change(within(manager).getByLabelText(/protocol/i), {
+      target: { value: "doh" },
+    });
+    fireEvent.change(within(manager).getByLabelText(/endpoint/i), {
+      target: { value: "https://dns.nextdns.io/abc123" },
+    });
+    fireEvent.click(within(manager).getByRole("button", { name: /add server/i }));
+
+    expect(await within(manager).findByText("NextDNS Personal")).toBeInTheDocument();
+
+    // Add custom UDP/TCP server without explicit port
+    fireEvent.change(within(manager).getByLabelText(/server name/i), {
+      target: { value: "Office LAN" },
+    });
+    fireEvent.change(within(manager).getByLabelText(/protocol/i), {
+      target: { value: "udp_tcp" },
+    });
+    fireEvent.change(within(manager).getByLabelText(/endpoint/i), {
+      target: { value: "10.0.0.53" },
+    });
+    fireEvent.click(within(manager).getByRole("button", { name: /add server/i }));
+
+    expect(await within(manager).findByText("Office LAN")).toBeInTheDocument();
+    expect(savedSettingsCalls[savedSettingsCalls.length - 1].customDnsServers).toEqual([
+      expect.objectContaining({
+        name: "NextDNS Personal",
+        protocol: "doh",
+        endpoint: "https://dns.nextdns.io/abc123",
+        builtin: false,
+      }),
+      expect.objectContaining({
+        name: "Office LAN",
+        protocol: "udp_tcp",
+        endpoint: "10.0.0.53",
+        builtin: false,
+      }),
+    ]);
+
+    // Close manager -> custom servers appear immediately in Add from URL selector
+    fireEvent.click(within(manager).getByRole("button", { name: /^close$/i }));
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog", { name: /manage dns servers/i })).not.toBeInTheDocument();
+    });
+
+    const serverSelect = within(urlDialog).getByLabelText(/dns server/i) as HTMLSelectElement;
+    const officeOption = Array.from(serverSelect.options).find((o) =>
+      o.textContent?.includes("Office LAN"),
+    );
+    expect(officeOption).toBeDefined();
+
+    fireEvent.change(serverSelect, { target: { value: officeOption!.value } });
+    fireEvent.change(within(urlDialog).getByLabelText(/url or domain/i), {
+      target: { value: "corp.internal" },
+    });
+    fireEvent.click(within(urlDialog).getByRole("button", { name: /^lookup$/i }));
+
+    expect(await screen.findByText("corp.internal")).toBeInTheDocument();
+    expect(lookupServers[0]).toEqual(
+      expect.objectContaining({
+        name: "Office LAN",
+        protocol: "udp_tcp",
+        endpoint: "10.0.0.53",
+      }),
+    );
+  });
+
+  it("shows clear inline validation errors for empty names, non-HTTPS DoH URLs, and malformed UDP/TCP addresses", async () => {
+    let saveCalls = 0;
+
+    mockIPC((cmd) => {
+      if (cmd === "load_hosts") {
+        return makeInitialHosts();
+      }
+      if (cmd === "load_settings") {
+        return {
+          theme: "system",
+          autoFlushDns: true,
+          selectedDnsServerId: "cloudflare-doh",
+          customDnsServers: [],
+        };
+      }
+      if (cmd === "save_settings") {
+        saveCalls += 1;
+        return null;
+      }
+      return null;
+    });
+
+    render(<App />);
+    expect(await screen.findByText("localhost")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: /dns servers/i }));
+    const manager = await screen.findByRole("dialog", { name: /manage dns servers/i });
+
+    // Empty name
+    fireEvent.change(within(manager).getByLabelText(/endpoint/i), {
+      target: { value: "https://dns.example.com/dns-query" },
+    });
+    fireEvent.click(within(manager).getByRole("button", { name: /add server/i }));
+    expect(within(manager).getByRole("alert")).toHaveTextContent(/name/i);
+
+    // Non-HTTPS DoH URL
+    fireEvent.change(within(manager).getByLabelText(/server name/i), {
+      target: { value: "Insecure DoH" },
+    });
+    fireEvent.change(within(manager).getByLabelText(/protocol/i), {
+      target: { value: "doh" },
+    });
+    fireEvent.change(within(manager).getByLabelText(/endpoint/i), {
+      target: { value: "http://dns.example.com/dns-query" },
+    });
+    fireEvent.click(within(manager).getByRole("button", { name: /add server/i }));
+    expect(within(manager).getByRole("alert")).toHaveTextContent(/https/i);
+
+    // Malformed UDP/TCP endpoint
+    fireEvent.change(within(manager).getByLabelText(/server name/i), {
+      target: { value: "Bad UDP" },
+    });
+    fireEvent.change(within(manager).getByLabelText(/protocol/i), {
+      target: { value: "udp_tcp" },
+    });
+    fireEvent.change(within(manager).getByLabelText(/endpoint/i), {
+      target: { value: "not-an-ip:abc" },
+    });
+    fireEvent.click(within(manager).getByRole("button", { name: /add server/i }));
+    expect(within(manager).getByRole("alert")).toHaveTextContent(/ipv4|ipv6/i);
+
+    expect(saveCalls).toBe(0);
+  });
+
+  it("edits an existing custom server and falls back to default DoH preset when deleting the selected custom server", async () => {
+    const savedSettingsCalls: Array<{
+      selectedDnsServerId?: string;
+      customDnsServers?: Array<{
+        id: string;
+        name: string;
+        protocol: string;
+        endpoint: string;
+        builtin: boolean;
+      }>;
+    }> = [];
+
+    mockIPC((cmd, args) => {
+      if (cmd === "load_hosts") {
+        return makeInitialHosts();
+      }
+      if (cmd === "load_settings") {
+        return {
+          theme: "system",
+          autoFlushDns: true,
+          selectedDnsServerId: "custom-1",
+          customDnsServers: [
+            {
+              id: "custom-1",
+              name: "Home Pi-hole",
+              protocol: "udp_tcp",
+              endpoint: "192.168.1.2",
+              builtin: false,
+            },
+          ],
+        };
+      }
+      if (cmd === "save_settings") {
+        const payload = args as { settings: (typeof savedSettingsCalls)[number] };
+        savedSettingsCalls.push(payload.settings);
+        return payload.settings;
+      }
+      return null;
+    });
+
+    render(<App />);
+    expect(await screen.findByText("localhost")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: /dns servers/i }));
+    const manager = await screen.findByRole("dialog", { name: /manage dns servers/i });
+    expect(within(manager).getByText("Home Pi-hole")).toBeInTheDocument();
+
+    // Edit existing custom server
+    fireEvent.click(within(manager).getByRole("button", { name: /edit home pi-hole/i }));
+    fireEvent.change(within(manager).getByLabelText(/server name/i), {
+      target: { value: "Home Pi-hole Updated" },
+    });
+    fireEvent.change(within(manager).getByLabelText(/endpoint/i), {
+      target: { value: "192.168.1.2:5353" },
+    });
+    fireEvent.click(within(manager).getByRole("button", { name: /save changes/i }));
+
+    expect(await within(manager).findByText("Home Pi-hole Updated")).toBeInTheDocument();
+    expect(within(manager).getByText("192.168.1.2:5353")).toBeInTheDocument();
+    expect(savedSettingsCalls[0].customDnsServers).toEqual([
+      expect.objectContaining({
+        id: "custom-1",
+        name: "Home Pi-hole Updated",
+        endpoint: "192.168.1.2:5353",
+      }),
+    ]);
+
+    // Delete the currently selected custom server -> falls back to cloudflare-doh
+    fireEvent.click(
+      within(manager).getByRole("button", { name: /delete home pi-hole updated/i }),
+    );
+
+    await waitFor(() => {
+      expect(within(manager).queryByText("Home Pi-hole Updated")).not.toBeInTheDocument();
+    });
+    const lastSave = savedSettingsCalls[savedSettingsCalls.length - 1];
+    expect(lastSave.customDnsServers).toEqual([]);
+    expect(lastSave.selectedDnsServerId).toBe("cloudflare-doh");
+
+    // Verify Add from URL selector now has cloudflare-doh selected
+    fireEvent.click(within(manager).getByRole("button", { name: /^close$/i }));
+    fireEvent.click(screen.getByRole("button", { name: /add from url/i }));
+    const urlDialog = screen.getByRole("dialog", { name: /add from url/i });
+    expect(within(urlDialog).getByLabelText(/dns server/i)).toHaveValue("cloudflare-doh");
+  });
+});

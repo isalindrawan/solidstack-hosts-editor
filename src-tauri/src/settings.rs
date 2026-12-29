@@ -1,4 +1,4 @@
-use crate::dns::DEFAULT_DNS_SERVER_ID;
+use crate::dns::{DnsServer, DEFAULT_DNS_SERVER_ID};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -27,6 +27,8 @@ pub struct AppSettings {
     pub auto_flush_dns: bool,
     #[serde(default = "default_dns_server_id")]
     pub selected_dns_server_id: String,
+    #[serde(default)]
+    pub custom_dns_servers: Vec<DnsServer>,
 }
 
 impl Default for AppSettings {
@@ -35,6 +37,7 @@ impl Default for AppSettings {
             theme: ThemePreference::default(),
             auto_flush_dns: default_auto_flush_dns(),
             selected_dns_server_id: default_dns_server_id(),
+            custom_dns_servers: Vec::new(),
         }
     }
 }
