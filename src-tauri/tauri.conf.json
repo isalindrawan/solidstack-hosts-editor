@@ -12,9 +12,9 @@
   "app": {
     "windows": [
       {
-        "title": "host-editor",
-        "width": 800,
-        "height": 600
+        "title": "Windows Hosts Editor",
+        "width": 960,
+        "height": 640
       }
     ],
     "security": {

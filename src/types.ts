@@ -1,0 +1,30 @@
+export type ThemePreference = "system" | "light" | "dark";
+
+export interface AppSettings {
+  theme: ThemePreference;
+}
+
+export interface HostEntry {
+  kind: "entry";
+  id: string;
+  enabled: boolean;
+  ip: string;
+  hostname: string;
+  comment: string | null;
+}
+
+export type HostsNode =
+  | { kind: "blank"; raw: string }
+  | { kind: "comment"; raw: string }
+  | HostEntry;
+
+export interface HostsDocument {
+  nodes: HostsNode[];
+}
+
+export interface LoadedHosts {
+  path: string;
+  isSystemHosts: boolean;
+  document: HostsDocument;
+  rawText: string;
+}
