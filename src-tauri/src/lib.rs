@@ -2,7 +2,7 @@ pub mod hosts;
 pub mod service;
 pub mod settings;
 
-use crate::hosts::{HostsDocument, ParseRawResult, UpsertResult};
+use crate::hosts::{DedupPreview, HostsDocument, ParseRawResult, UpsertResult};
 use crate::service::{AppService, LoadedHosts, SaveError, SavedHosts};
 use crate::settings::AppSettings;
 use std::path::PathBuf;
@@ -44,6 +44,14 @@ fn upsert_host_entry(
 }
 
 #[tauri::command]
+fn preview_deduplication(
+    document: HostsDocument,
+    state: State<'_, AppService>,
+) -> DedupPreview {
+    state.preview_deduplication(&document)
+}
+
+#[tauri::command]
 fn load_settings(state: State<'_, AppService>) -> Result<AppSettings, String> {
     state.load_settings()
 }
@@ -68,6 +76,7 @@ pub fn run() {
             serialize_hosts,
             parse_raw_hosts,
             upsert_host_entry,
+            preview_deduplication,
             load_settings,
             save_settings
         ])

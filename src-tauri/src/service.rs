@@ -1,6 +1,6 @@
 use crate::hosts::{
-    parse_hosts, parse_raw_hosts, serialize_hosts, upsert_entry, validate_document, HostsDocument,
-    ParseRawResult, UpsertResult, ValidationError,
+    parse_hosts, parse_raw_hosts, preview_deduplication, serialize_hosts, upsert_entry,
+    validate_document, DedupPreview, HostsDocument, ParseRawResult, UpsertResult, ValidationError,
 };
 use crate::settings::AppSettings;
 use serde::{Deserialize, Serialize};
@@ -116,6 +116,10 @@ impl AppService {
         comment: Option<String>,
     ) -> Result<UpsertResult, String> {
         upsert_entry(document, &ip, &hostname, comment.as_deref())
+    }
+
+    pub fn preview_deduplication(&self, document: &HostsDocument) -> DedupPreview {
+        preview_deduplication(document)
     }
 
     pub fn load_settings(&self) -> Result<AppSettings, String> {

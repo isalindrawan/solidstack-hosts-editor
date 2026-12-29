@@ -1312,3 +1312,187 @@ describe("App (Ticket 07: Synchronized Raw Text View)", () => {
     });
   });
 });
+
+describe("App (Ticket 06: Duplicate & Conflict Removal with Preview Dialog)", () => {
+  beforeEach(() => {
+    mockMatchMedia(false);
+    delete document.documentElement.dataset.theme;
+  });
+
+  afterEach(() => {
+    clearMocks();
+  });
+
+  it("shows clear feedback instead of an empty preview dialog when no duplicates or conflicts exist", async () => {
+    mockIPC((cmd, args) => {
+      if (cmd === "load_hosts") {
+        return makeInitialHosts();
+      }
+      if (cmd === "load_settings") {
+        return { theme: "system" };
+      }
+      if (cmd === "preview_deduplication") {
+        const payload = args as { document: HostsDocument };
+        return {
+          groups: [],
+          totalRemoved: 0,
+          document: payload.document,
+        };
+      }
+      return null;
+    });
+
+    render(<App />);
+    expect(await screen.findByText("localhost")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: /remove duplicates/i }));
+
+    expect(
+      await screen.findByText(/no duplicates or conflicts found/i),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByRole("dialog", { name: /remove duplicates/i }),
+    ).not.toBeInTheDocument();
+    expect(screen.queryByText(/unsaved changes/i)).not.toBeInTheDocument();
+  });
+
+  it("opens Preview Dialog with survivor and reason badges, applies in one Undo/Redo transaction, and supports Cancel", async () => {
+    const initialNodes: HostsDocument["nodes"] = [
+      { kind: "comment", raw: "# Header" },
+      {
+        kind: "entry",
+        id: "entry-1",
+        enabled: false,
+        ip: "10.0.0.1",
+        hostname: "api.local",
+        comment: "disabled copy",
+      },
+      {
+        kind: "entry",
+        id: "entry-2",
+        enabled: true,
+        ip: "10.0.0.2",
+        hostname: "api.local",
+        comment: "old ip",
+      },
+      {
+        kind: "entry",
+        id: "entry-3",
+        enabled: true,
+        ip: "10.0.0.3",
+        hostname: "api.local",
+        comment: "dup ip",
+      },
+      {
+        kind: "entry",
+        id: "entry-4",
+        enabled: true,
+        ip: "10.0.0.3",
+        hostname: "API.LOCAL",
+        comment: "survivor",
+      },
+      {
+        kind: "entry",
+        id: "entry-5",
+        enabled: true,
+        ip: "127.0.0.1",
+        hostname: "localhost",
+        comment: "loopback",
+      },
+    ];
+
+    const cleanedDocument: HostsDocument = {
+      nodes: [initialNodes[0], initialNodes[4], initialNodes[5]],
+    };
+
+    mockIPC((cmd) => {
+      if (cmd === "load_hosts") {
+        return {
+          path: SYSTEM_HOSTS_PATH,
+          isSystemHosts: true,
+          rawText: "",
+          document: { nodes: initialNodes },
+        };
+      }
+      if (cmd === "load_settings") {
+        return { theme: "system" };
+      }
+      if (cmd === "preview_deduplication") {
+        return {
+          groups: [
+            {
+              hostname: "api.local",
+              survivor: initialNodes[4],
+              removed: [
+                { entry: initialNodes[1], reason: "disabled_shadow" },
+                { entry: initialNodes[2], reason: "superseded_ip" },
+                { entry: initialNodes[3], reason: "exact_duplicate" },
+              ],
+            },
+          ],
+          totalRemoved: 3,
+          document: cleanedDocument,
+        };
+      }
+      return null;
+    });
+
+    render(<App />);
+    expect(await screen.findByText("localhost")).toBeInTheDocument();
+    expect(screen.getByText("5 entries")).toBeInTheDocument();
+
+    // Open Preview Dialog
+    fireEvent.click(screen.getByRole("button", { name: /remove duplicates/i }));
+
+    const dialog = await screen.findByRole("dialog", {
+      name: /remove duplicates/i,
+    });
+    expect(dialog).toHaveTextContent(/removing 3 entries across 1 hostname/i);
+    expect(within(dialog).getByText("Keep")).toBeInTheDocument();
+    expect(within(dialog).getByText("survivor")).toBeInTheDocument();
+    expect(within(dialog).getByText(/disabled shadow/i)).toBeInTheDocument();
+    expect(within(dialog).getByText(/superseded ip/i)).toBeInTheDocument();
+    expect(within(dialog).getByText(/exact duplicate/i)).toBeInTheDocument();
+
+    // Cancel leaves draft untouched
+    fireEvent.click(within(dialog).getByRole("button", { name: /^cancel$/i }));
+    expect(
+      screen.queryByRole("dialog", { name: /remove duplicates/i }),
+    ).not.toBeInTheDocument();
+    expect(screen.getByText("5 entries")).toBeInTheDocument();
+    expect(screen.queryByText(/unsaved changes/i)).not.toBeInTheDocument();
+
+    // Re-open and confirm -> applies in a single Undo/Redo step
+    fireEvent.click(screen.getByRole("button", { name: /remove duplicates/i }));
+    const dialog2 = await screen.findByRole("dialog", {
+      name: /remove duplicates/i,
+    });
+    fireEvent.click(
+      within(dialog2).getByRole("button", { name: /remove 3 entries/i }),
+    );
+
+    expect(
+      screen.queryByRole("dialog", { name: /remove duplicates/i }),
+    ).not.toBeInTheDocument();
+    expect(screen.getByText("2 entries")).toBeInTheDocument();
+    expect(screen.getByText("survivor")).toBeInTheDocument();
+    expect(screen.queryByText("disabled copy")).not.toBeInTheDocument();
+    expect(screen.queryByText("old ip")).not.toBeInTheDocument();
+    expect(screen.queryByText("dup ip")).not.toBeInTheDocument();
+    expect(screen.getByText(/unsaved changes/i)).toBeInTheDocument();
+
+    // Single Undo restores all 3 removed entries and clears dirty state
+    fireEvent.click(screen.getByRole("button", { name: /^undo$/i }));
+    expect(screen.getByText("5 entries")).toBeInTheDocument();
+    expect(screen.getByText("disabled copy")).toBeInTheDocument();
+    expect(screen.getByText("old ip")).toBeInTheDocument();
+    expect(screen.getByText("dup ip")).toBeInTheDocument();
+    expect(screen.queryByText(/unsaved changes/i)).not.toBeInTheDocument();
+
+    // Single Redo re-applies deduplication
+    fireEvent.click(screen.getByRole("button", { name: /^redo$/i }));
+    expect(screen.getByText("2 entries")).toBeInTheDocument();
+    expect(screen.queryByText("old ip")).not.toBeInTheDocument();
+    expect(screen.getByText(/unsaved changes/i)).toBeInTheDocument();
+  });
+});

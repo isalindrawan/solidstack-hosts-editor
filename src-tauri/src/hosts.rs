@@ -1,4 +1,5 @@
 use serde::{Deserialize, Serialize};
+use std::collections::{HashMap, HashSet};
 use std::net::IpAddr;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -69,6 +70,117 @@ pub struct RawSyntaxError {
 pub struct ParseRawResult {
     pub document: HostsDocument,
     pub errors: Vec<RawSyntaxError>,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum DedupRemovalReason {
+    ExactDuplicate,
+    SupersededIp,
+    DisabledShadow,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct DedupRemovedEntry {
+    pub entry: HostEntry,
+    pub reason: DedupRemovalReason,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct DedupGroup {
+    pub hostname: String,
+    pub survivor: HostEntry,
+    pub removed: Vec<DedupRemovedEntry>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct DedupPreview {
+    pub groups: Vec<DedupGroup>,
+    pub total_removed: usize,
+    pub document: HostsDocument,
+}
+
+pub fn preview_deduplication(document: &HostsDocument) -> DedupPreview {
+    let mut group_order: Vec<(String, Vec<usize>)> = Vec::new();
+    let mut group_slots: HashMap<String, usize> = HashMap::new();
+
+    for (idx, node) in document.nodes.iter().enumerate() {
+        if let HostsNode::Entry(entry) = node {
+            let normalized = normalize_hostname(&entry.hostname);
+            if let Some(&slot) = group_slots.get(&normalized) {
+                group_order[slot].1.push(idx);
+            } else {
+                let slot = group_order.len();
+                group_slots.insert(normalized.clone(), slot);
+                group_order.push((normalized, vec![idx]));
+            }
+        }
+    }
+
+    let mut groups = Vec::new();
+    let mut removed_indices = HashSet::new();
+
+    for (hostname, indices) in group_order {
+        if indices.len() <= 1 {
+            continue;
+        }
+
+        let survivor_idx = indices
+            .iter()
+            .rev()
+            .copied()
+            .find(|&idx| matches!(&document.nodes[idx], HostsNode::Entry(e) if e.enabled))
+            .unwrap_or_else(|| *indices.last().unwrap());
+
+        let survivor = match &document.nodes[survivor_idx] {
+            HostsNode::Entry(entry) => entry.clone(),
+            _ => unreachable!("group indices only reference Entry nodes"),
+        };
+
+        let mut removed = Vec::with_capacity(indices.len() - 1);
+        for idx in indices {
+            if idx == survivor_idx {
+                continue;
+            }
+            removed_indices.insert(idx);
+            if let HostsNode::Entry(entry) = &document.nodes[idx] {
+                let reason = if survivor.enabled && !entry.enabled {
+                    DedupRemovalReason::DisabledShadow
+                } else if entry.ip.trim().eq_ignore_ascii_case(survivor.ip.trim()) {
+                    DedupRemovalReason::ExactDuplicate
+                } else {
+                    DedupRemovalReason::SupersededIp
+                };
+                removed.push(DedupRemovedEntry {
+                    entry: entry.clone(),
+                    reason,
+                });
+            }
+        }
+
+        groups.push(DedupGroup {
+            hostname,
+            survivor,
+            removed,
+        });
+    }
+
+    let kept_nodes = document
+        .nodes
+        .iter()
+        .enumerate()
+        .filter(|(idx, _)| !removed_indices.contains(idx))
+        .map(|(_, node)| node.clone())
+        .collect();
+
+    DedupPreview {
+        groups,
+        total_removed: removed_indices.len(),
+        document: HostsDocument { nodes: kept_nodes },
+    }
 }
 
 pub fn validate_document(document: &HostsDocument) -> Vec<ValidationError> {
