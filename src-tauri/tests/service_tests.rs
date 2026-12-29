@@ -1,9 +1,15 @@
+use host_editor_lib::dns::{
+    builtin_dns_servers, decode_a_response, encode_a_query, extract_hostname_from_input,
+    DnsARecord, DnsProtocol, DnsResolver, DnsServer, DEFAULT_DNS_SERVER_ID,
+};
 use host_editor_lib::hosts::{HostEntry, HostsNode, UpsertAction, ValidationField};
 use host_editor_lib::service::{AppService, SaveError};
 use host_editor_lib::settings::{AppSettings, ThemePreference};
+use std::collections::HashMap;
 use std::fs;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 
 static TEST_DIR_COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -217,6 +223,7 @@ fn persists_and_loads_theme_settings_in_app_data_dir() {
     let saved_dark = service
         .save_settings(&AppSettings {
             theme: ThemePreference::Dark,
+            ..AppSettings::default()
         })
         .expect("save dark theme");
     assert_eq!(saved_dark.theme, ThemePreference::Dark);
@@ -228,6 +235,7 @@ fn persists_and_loads_theme_settings_in_app_data_dir() {
     service
         .save_settings(&AppSettings {
             theme: ThemePreference::Light,
+            ..AppSettings::default()
         })
         .expect("save light theme");
     assert_eq!(
@@ -604,4 +612,295 @@ fn save_hosts_supports_save_as_to_new_path_and_reopening_it() {
         entry_tuple(&reopened.document.nodes[1]),
         Some((true, "10.10.0.5", "custom.env.local", Some("exported")))
     );
+}
+
+#[derive(Default)]
+struct FakeDnsResolver {
+    responses: HashMap<String, Result<Vec<DnsARecord>, String>>,
+    calls: Mutex<Vec<(String, DnsServer)>>,
+}
+
+impl FakeDnsResolver {
+    fn with_responses(responses: HashMap<String, Result<Vec<DnsARecord>, String>>) -> Self {
+        Self {
+            responses,
+            calls: Mutex::new(Vec::new()),
+        }
+    }
+
+    fn recorded_calls(&self) -> Vec<(String, DnsServer)> {
+        self.calls.lock().unwrap().clone()
+    }
+}
+
+impl DnsResolver for FakeDnsResolver {
+    fn resolve_a(&self, hostname: &str, server: &DnsServer) -> Result<Vec<DnsARecord>, String> {
+        self.calls
+            .lock()
+            .unwrap()
+            .push((hostname.to_string(), server.clone()));
+        self.responses
+            .get(hostname)
+            .cloned()
+            .unwrap_or_else(|| Err("Domain not found (NXDOMAIN).".to_string()))
+    }
+}
+
+#[test]
+fn extracts_and_normalizes_hostnames_from_urls_and_rejects_malformed_inputs() {
+    assert_eq!(
+        extract_hostname_from_input("https://Sub.Example.com/path?query=1#section").unwrap(),
+        "sub.example.com"
+    );
+    assert_eq!(
+        extract_hostname_from_input("http://API.Example.COM:8080/v1/items").unwrap(),
+        "api.example.com"
+    );
+    assert_eq!(
+        extract_hostname_from_input("example.com/foo/bar?x=1").unwrap(),
+        "example.com"
+    );
+    assert_eq!(
+        extract_hostname_from_input("  Example.COM.  ").unwrap(),
+        "example.com"
+    );
+    assert_eq!(
+        extract_hostname_from_input("sub.example.com:443").unwrap(),
+        "sub.example.com"
+    );
+
+    for invalid in [
+        "",
+        "   ",
+        "http://",
+        "https:///only-path",
+        "ftp://example.com",
+        "not a valid host",
+        "example..com",
+        "bad_host!.com",
+        "127.0.0.1",
+        "example.com:99999",
+        "example.com:abc",
+    ] {
+        assert!(
+            extract_hostname_from_input(invalid).is_err(),
+            "expected '{}' to be rejected",
+            invalid
+        );
+    }
+}
+
+#[test]
+fn encodes_and_decodes_dns_wire_a_queries_and_handles_compression_truncation_and_rcodes() {
+    let query = encode_a_query("example.com", 0x1234).expect("encode query");
+    assert!(query.len() > 12);
+    assert_eq!(&query[0..2], &[0x12, 0x34]); // tx id
+    assert_eq!(&query[2..4], &[0x01, 0x00]); // RD=1
+    assert_eq!(&query[4..6], &[0x00, 0x01]); // QDCOUNT=1
+
+    // Build a wire response mirroring the question + 1 CNAME + 2 A answers using compression pointer 0xC0 0x0C
+    let mut resp = query.clone();
+    resp[2] = 0x81; // QR=1, RD=1
+    resp[3] = 0x80; // RA=1, RCODE=0
+    resp[6] = 0x00;
+    resp[7] = 0x03; // ANCOUNT=3
+
+    // Answer 1: CNAME (should be skipped)
+    resp.extend_from_slice(&[0xC0, 0x0C]); // pointer to question name
+    resp.extend_from_slice(&[0x00, 0x05]); // TYPE=CNAME
+    resp.extend_from_slice(&[0x00, 0x01]); // CLASS=IN
+    resp.extend_from_slice(&60u32.to_be_bytes());
+    resp.extend_from_slice(&2u16.to_be_bytes());
+    resp.extend_from_slice(&[0xC0, 0x0C]);
+
+    // Answer 2: A 93.184.216.34 TTL 300
+    resp.extend_from_slice(&[0xC0, 0x0C]);
+    resp.extend_from_slice(&[0x00, 0x01]); // TYPE=A
+    resp.extend_from_slice(&[0x00, 0x01]); // CLASS=IN
+    resp.extend_from_slice(&300u32.to_be_bytes());
+    resp.extend_from_slice(&4u16.to_be_bytes());
+    resp.extend_from_slice(&[93, 184, 216, 34]);
+
+    // Answer 3: A 93.184.216.35 TTL 120
+    resp.extend_from_slice(&[0xC0, 0x0C]);
+    resp.extend_from_slice(&[0x00, 0x01]);
+    resp.extend_from_slice(&[0x00, 0x01]);
+    resp.extend_from_slice(&120u32.to_be_bytes());
+    resp.extend_from_slice(&4u16.to_be_bytes());
+    resp.extend_from_slice(&[93, 184, 216, 35]);
+
+    let (records, truncated) = decode_a_response(&resp, Some(0x1234)).expect("decode response");
+    assert!(!truncated);
+    assert_eq!(
+        records,
+        vec![
+            DnsARecord {
+                ip: "93.184.216.34".to_string(),
+                ttl: 300,
+            },
+            DnsARecord {
+                ip: "93.184.216.35".to_string(),
+                ttl: 120,
+            },
+        ]
+    );
+
+    // TC bit set -> truncated = true
+    let mut tc_resp = query.clone();
+    tc_resp[2] = 0x83; // QR=1, TC=1, RD=1
+    tc_resp[3] = 0x80;
+    let (_, is_truncated) = decode_a_response(&tc_resp, Some(0x1234)).expect("decode truncated");
+    assert!(is_truncated);
+
+    // NXDOMAIN (RCODE=3) -> error
+    let mut nx_resp = query.clone();
+    nx_resp[2] = 0x81;
+    nx_resp[3] = 0x83;
+    let err = decode_a_response(&nx_resp, Some(0x1234)).expect_err("nxdomain error");
+    assert!(err.to_lowercase().contains("nxdomain"));
+}
+
+#[test]
+fn provides_builtin_doh_and_udp_presets_and_persists_selected_dns_server() {
+    let presets = builtin_dns_servers();
+    assert_eq!(presets.len(), 8);
+    assert!(presets.iter().all(|s| s.builtin));
+
+    for expected_id in [
+        "cloudflare-doh",
+        "google-doh",
+        "quad9-doh",
+        "adguard-doh",
+        "cloudflare-udp",
+        "google-udp",
+        "quad9-udp",
+        "adguard-udp",
+    ] {
+        assert!(
+            presets.iter().any(|s| s.id == expected_id),
+            "missing preset {}",
+            expected_id
+        );
+    }
+
+    assert_eq!(DEFAULT_DNS_SERVER_ID, "cloudflare-doh");
+
+    let dir = TempDir::new("dns-settings");
+    let app_data = dir.path().join("appdata");
+    fs::create_dir_all(&app_data).unwrap();
+
+    // Backward-compatible deserialization when settings.json lacks selectedDnsServerId
+    fs::write(app_data.join("settings.json"), r#"{"theme":"dark"}"#).unwrap();
+    let service = AppService::new(dir.path().join("hosts"), app_data.clone());
+    let loaded = service.load_settings().expect("load legacy settings");
+    assert_eq!(loaded.theme, ThemePreference::Dark);
+    assert_eq!(loaded.selected_dns_server_id, DEFAULT_DNS_SERVER_ID);
+
+    // Persist updated selected_dns_server_id
+    let saved = service
+        .save_settings(&AppSettings {
+            theme: ThemePreference::Light,
+            selected_dns_server_id: "quad9-udp".to_string(),
+        })
+        .expect("save dns server selection");
+    assert_eq!(saved.selected_dns_server_id, "quad9-udp");
+
+    let reloaded = service.load_settings().expect("reload settings");
+    assert_eq!(reloaded.theme, ThemePreference::Light);
+    assert_eq!(reloaded.selected_dns_server_id, "quad9-udp");
+}
+
+#[test]
+fn lookup_dns_single_dispatches_doh_and_udp_handles_single_multi_and_errors() {
+    let dir = TempDir::new("dns-lookup");
+    let mut responses = HashMap::new();
+    responses.insert(
+        "single.example.com".to_string(),
+        Ok(vec![DnsARecord {
+            ip: "93.184.216.34".to_string(),
+            ttl: 300,
+        }]),
+    );
+    responses.insert(
+        "multi.example.com".to_string(),
+        Ok(vec![
+            DnsARecord {
+                ip: "1.2.3.4".to_string(),
+                ttl: 60,
+            },
+            DnsARecord {
+                ip: "1.2.3.5".to_string(),
+                ttl: 120,
+            },
+        ]),
+    );
+    responses.insert("empty.example.com".to_string(), Ok(vec![]));
+    responses.insert(
+        "timeout.example.com".to_string(),
+        Err("DNS lookup timed out.".to_string()),
+    );
+
+    let fake = Arc::new(FakeDnsResolver::with_responses(responses));
+    let service = AppService::with_dns_resolver(
+        dir.path().join("hosts"),
+        dir.path().join("appdata"),
+        fake.clone(),
+    );
+
+    let presets = service.list_dns_presets();
+    let doh_server = presets
+        .iter()
+        .find(|s| s.id == "cloudflare-doh")
+        .unwrap()
+        .clone();
+    let udp_server = presets
+        .iter()
+        .find(|s| s.id == "google-udp")
+        .unwrap()
+        .clone();
+
+    // 1. Single IP via DoH with full URL
+    let single = service.lookup_dns_single("https://Single.Example.com/docs?q=1", &doh_server);
+    assert_eq!(single.hostname, "single.example.com");
+    assert_eq!(single.server_id, "cloudflare-doh");
+    assert_eq!(single.server_name, doh_server.name);
+    assert!(single.error.is_none());
+    assert_eq!(single.records.len(), 1);
+    assert_eq!(single.records[0].ip, "93.184.216.34");
+    assert_eq!(single.records[0].ttl, 300);
+
+    // 2. Multi IP via UDP/TCP
+    let multi = service.lookup_dns_single("multi.example.com", &udp_server);
+    assert_eq!(multi.hostname, "multi.example.com");
+    assert_eq!(multi.server_id, "google-udp");
+    assert!(multi.error.is_none());
+    assert_eq!(multi.records.len(), 2);
+    assert_eq!(multi.records[1].ip, "1.2.3.5");
+
+    // 3. Resolver error (timeout)
+    let timeout = service.lookup_dns_single("timeout.example.com", &doh_server);
+    assert!(timeout.records.is_empty());
+    assert!(timeout.error.as_deref().unwrap().contains("timed out"));
+
+    // 4. Empty records -> clear error
+    let empty = service.lookup_dns_single("empty.example.com", &doh_server);
+    assert!(empty.records.is_empty());
+    assert!(empty
+        .error
+        .as_deref()
+        .unwrap()
+        .to_lowercase()
+        .contains("no ipv4"));
+
+    // 5. Malformed input -> error without invoking resolver
+    let calls_before = fake.recorded_calls().len();
+    let bad = service.lookup_dns_single("http://", &doh_server);
+    assert!(bad.records.is_empty());
+    assert!(bad.error.is_some());
+    assert_eq!(fake.recorded_calls().len(), calls_before);
+
+    // Verify dispatch captured both protocols
+    let calls = fake.recorded_calls();
+    assert_eq!(calls[0].1.protocol, DnsProtocol::Doh);
+    assert_eq!(calls[1].1.protocol, DnsProtocol::UdpTcp);
 }
