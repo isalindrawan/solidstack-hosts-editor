@@ -95,6 +95,7 @@ export interface AppSettings {
   theme: ThemePreference;
   autoFlushDns: boolean;
   selectedDnsServerId?: string;
+  customDnsServers?: DnsServer[];
 }
 
 export interface BackupEntry {

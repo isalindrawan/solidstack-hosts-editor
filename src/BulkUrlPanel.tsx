@@ -19,7 +19,9 @@ interface BulkUrlPanelProps {
   selectedDnsServer: DnsServer;
   dohServers: DnsServer[];
   udpServers: DnsServer[];
+  customDnsServers: DnsServer[];
   onDnsServerChange: (serverId: string) => void;
+  onOpenDnsManager: () => void;
   onApplyAll: (items: BulkReadyEntry[]) => Promise<void>;
   onCancel: () => void;
   applying: boolean;
@@ -37,7 +39,9 @@ export function BulkUrlPanel({
   selectedDnsServer,
   dohServers,
   udpServers,
+  customDnsServers,
   onDnsServerChange,
+  onOpenDnsManager,
   onApplyAll,
   onCancel,
   applying,
@@ -175,26 +179,46 @@ export function BulkUrlPanel({
         <div className="bulk-controls-row">
           <div className="form-field bulk-server-field">
             <label htmlFor="bulk-dns-server-select">DNS Server</label>
-            <select
-              id="bulk-dns-server-select"
-              value={selectedDnsServer.id}
-              onChange={(e) => onDnsServerChange(e.target.value)}
-            >
-              <optgroup label="DNS-over-HTTPS (DoH)">
-                {dohServers.map((server) => (
-                  <option key={server.id} value={server.id}>
-                    {server.name}
-                  </option>
-                ))}
-              </optgroup>
-              <optgroup label="Standard DNS (UDP/TCP :53)">
-                {udpServers.map((server) => (
-                  <option key={server.id} value={server.id}>
-                    {server.name}
-                  </option>
-                ))}
-              </optgroup>
-            </select>
+            <div className="dns-select-row">
+              <select
+                id="bulk-dns-server-select"
+                value={selectedDnsServer.id}
+                onChange={(e) => onDnsServerChange(e.target.value)}
+              >
+                <optgroup label="DNS-over-HTTPS (DoH)">
+                  {dohServers.map((server) => (
+                    <option key={server.id} value={server.id}>
+                      {server.name}
+                    </option>
+                  ))}
+                </optgroup>
+                <optgroup label="Standard DNS (UDP/TCP :53)">
+                  {udpServers.map((server) => (
+                    <option key={server.id} value={server.id}>
+                      {server.name}
+                    </option>
+                  ))}
+                </optgroup>
+                {customDnsServers.length > 0 && (
+                  <optgroup label="Custom DNS Servers">
+                    {customDnsServers.map((server) => (
+                      <option key={server.id} value={server.id}>
+                        {server.name} (
+                        {server.protocol === "doh" ? "DoH" : "UDP/TCP"})
+                      </option>
+                    ))}
+                  </optgroup>
+                )}
+              </select>
+              <button
+                type="button"
+                className="btn btn-sm"
+                onClick={onOpenDnsManager}
+                disabled={loading || applying}
+              >
+                Manage DNS Servers
+              </button>
+            </div>
           </div>
 
           <button

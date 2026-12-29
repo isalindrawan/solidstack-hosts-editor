@@ -43,6 +43,7 @@ import {
   type QuickFilter,
 } from "./entryFilters";
 import { BulkUrlPanel, type BulkReadyEntry } from "./BulkUrlPanel";
+import { DnsServersDialog } from "./DnsServersDialog";
 import "./App.css";
 
 interface DocumentHistory {
@@ -165,10 +166,13 @@ function App() {
   const [restoringBackup, setRestoringBackup] = useState(false);
   const [restoreError, setRestoreError] = useState<string | null>(null);
 
-  const [dnsServers, setDnsServers] = useState<DnsServer[]>(BUILTIN_DNS_PRESETS);
+  const [builtinDnsServers, setBuiltinDnsServers] =
+    useState<DnsServer[]>(BUILTIN_DNS_PRESETS);
+  const [customDnsServers, setCustomDnsServers] = useState<DnsServer[]>([]);
   const [selectedDnsServerId, setSelectedDnsServerId] = useState<string>(
     DEFAULT_DNS_SERVER_ID,
   );
+  const [isDnsManagerOpen, setIsDnsManagerOpen] = useState(false);
   const [lookupMetaByEntryId, setLookupMetaByEntryId] = useState<
     Record<string, LookupMetadata>
   >({});
@@ -281,21 +285,32 @@ function App() {
 
       if (!active) return;
 
-      if (
+      const loadedPresets =
         presetsResult.status === "fulfilled" &&
         Array.isArray(presetsResult.value) &&
         presetsResult.value.length > 0
-      ) {
-        setDnsServers(presetsResult.value);
-      }
+          ? presetsResult.value
+          : BUILTIN_DNS_PRESETS;
+      setBuiltinDnsServers(loadedPresets);
 
       if (settingsResult.status === "fulfilled" && settingsResult.value) {
         setThemePreference(settingsResult.value.theme);
         if (typeof settingsResult.value.autoFlushDns === "boolean") {
           setAutoFlushDns(settingsResult.value.autoFlushDns);
         }
-        if (settingsResult.value.selectedDnsServerId) {
-          setSelectedDnsServerId(settingsResult.value.selectedDnsServerId);
+        const loadedCustom = Array.isArray(
+          settingsResult.value.customDnsServers,
+        )
+          ? settingsResult.value.customDnsServers
+          : [];
+        setCustomDnsServers(loadedCustom);
+
+        const requestedId = settingsResult.value.selectedDnsServerId;
+        const allServers = [...loadedPresets, ...loadedCustom];
+        if (requestedId && allServers.some((s) => s.id === requestedId)) {
+          setSelectedDnsServerId(requestedId);
+        } else {
+          setSelectedDnsServerId(DEFAULT_DNS_SERVER_ID);
         }
       }
 
@@ -626,6 +641,7 @@ function App() {
         isAddOpen ||
         isRestoreOpen ||
         isUrlModalOpen ||
+        isDnsManagerOpen ||
         ipPicker !== null ||
         pendingUnsavedAction !== null ||
         dedupPreview !== null
@@ -660,10 +676,16 @@ function App() {
     isAddOpen,
     isRestoreOpen,
     isUrlModalOpen,
+    isDnsManagerOpen,
     ipPicker,
     pendingUnsavedAction,
     dedupPreview,
   ]);
+
+  const dnsServers = useMemo(
+    () => [...builtinDnsServers, ...customDnsServers],
+    [builtinDnsServers, customDnsServers],
+  );
 
   const selectedDnsServer = useMemo(
     () =>
@@ -674,13 +696,13 @@ function App() {
   );
 
   const dohServers = useMemo(
-    () => dnsServers.filter((s) => s.protocol === "doh"),
-    [dnsServers],
+    () => builtinDnsServers.filter((s) => s.protocol === "doh"),
+    [builtinDnsServers],
   );
 
   const udpServers = useMemo(
-    () => dnsServers.filter((s) => s.protocol === "udp_tcp"),
-    [dnsServers],
+    () => builtinDnsServers.filter((s) => s.protocol === "udp_tcp"),
+    [builtinDnsServers],
   );
 
   async function persistSettings(next: AppSettings) {
@@ -697,6 +719,7 @@ function App() {
       theme: nextTheme,
       autoFlushDns,
       selectedDnsServerId,
+      customDnsServers,
     });
   }
 
@@ -706,6 +729,7 @@ function App() {
       theme: themePreference,
       autoFlushDns: nextAutoFlush,
       selectedDnsServerId,
+      customDnsServers,
     });
   }
 
@@ -715,7 +739,33 @@ function App() {
       theme: themePreference,
       autoFlushDns,
       selectedDnsServerId: nextServerId,
+      customDnsServers,
     });
+  }
+
+  async function handleSaveCustomDnsServers(
+    nextCustomServers: DnsServer[],
+  ): Promise<string | null> {
+    const allNext = [...builtinDnsServers, ...nextCustomServers];
+    const nextSelectedId = allNext.some((s) => s.id === selectedDnsServerId)
+      ? selectedDnsServerId
+      : DEFAULT_DNS_SERVER_ID;
+
+    try {
+      const saved = await invoke<AppSettings>("save_settings", {
+        settings: {
+          theme: themePreference,
+          autoFlushDns,
+          selectedDnsServerId: nextSelectedId,
+          customDnsServers: nextCustomServers,
+        },
+      });
+      setCustomDnsServers(saved?.customDnsServers ?? nextCustomServers);
+      setSelectedDnsServerId(saved?.selectedDnsServerId ?? nextSelectedId);
+      return null;
+    } catch (err) {
+      return extractErrorMessage(err);
+    }
   }
 
   async function handleFlushDns() {
@@ -1333,6 +1383,14 @@ function App() {
                   disabled={viewMode === "raw"}
                 >
                   Add from URL
+                </button>
+                <button
+                  type="button"
+                  className="btn"
+                  onClick={() => setIsDnsManagerOpen(true)}
+                  title="Manage custom DNS servers"
+                >
+                  DNS Servers
                 </button>
                 <button
                   type="button"
@@ -2248,26 +2306,46 @@ function App() {
                 </div>
                 <div className="form-field">
                   <label htmlFor="dns-server-select">DNS Server</label>
-                  <select
-                    id="dns-server-select"
-                    value={selectedDnsServer.id}
-                    onChange={(e) => void handleDnsServerChange(e.target.value)}
-                  >
-                    <optgroup label="DNS-over-HTTPS (DoH)">
-                      {dohServers.map((server) => (
-                        <option key={server.id} value={server.id}>
-                          {server.name}
-                        </option>
-                      ))}
-                    </optgroup>
-                    <optgroup label="Standard DNS (UDP/TCP :53)">
-                      {udpServers.map((server) => (
-                        <option key={server.id} value={server.id}>
-                          {server.name}
-                        </option>
-                      ))}
-                    </optgroup>
-                  </select>
+                  <div className="dns-select-row">
+                    <select
+                      id="dns-server-select"
+                      value={selectedDnsServer.id}
+                      onChange={(e) => void handleDnsServerChange(e.target.value)}
+                    >
+                      <optgroup label="DNS-over-HTTPS (DoH)">
+                        {dohServers.map((server) => (
+                          <option key={server.id} value={server.id}>
+                            {server.name}
+                          </option>
+                        ))}
+                      </optgroup>
+                      <optgroup label="Standard DNS (UDP/TCP :53)">
+                        {udpServers.map((server) => (
+                          <option key={server.id} value={server.id}>
+                            {server.name}
+                          </option>
+                        ))}
+                      </optgroup>
+                      {customDnsServers.length > 0 && (
+                        <optgroup label="Custom DNS Servers">
+                          {customDnsServers.map((server) => (
+                            <option key={server.id} value={server.id}>
+                              {server.name} (
+                              {server.protocol === "doh" ? "DoH" : "UDP/TCP"})
+                            </option>
+                          ))}
+                        </optgroup>
+                      )}
+                    </select>
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      onClick={() => setIsDnsManagerOpen(true)}
+                      disabled={urlLookupLoading}
+                    >
+                      Manage DNS Servers
+                    </button>
+                  </div>
                 </div>
 
                 {urlLookupError && (
@@ -2299,7 +2377,9 @@ function App() {
                 selectedDnsServer={selectedDnsServer}
                 dohServers={dohServers}
                 udpServers={udpServers}
+                customDnsServers={customDnsServers}
                 onDnsServerChange={(id) => void handleDnsServerChange(id)}
+                onOpenDnsManager={() => setIsDnsManagerOpen(true)}
                 onApplyAll={handleApplyBulkEntries}
                 onCancel={handleCloseUrlModal}
                 applying={bulkApplying}
@@ -2365,6 +2445,16 @@ function App() {
             </div>
           </div>
         </div>
+      )}
+
+      {isDnsManagerOpen && (
+        <DnsServersDialog
+          builtinServers={builtinDnsServers}
+          customServers={customDnsServers}
+          selectedServerId={selectedDnsServer.id}
+          onSaveCustomServers={handleSaveCustomDnsServers}
+          onClose={() => setIsDnsManagerOpen(false)}
+        />
       )}
 
       {pendingUnsavedAction !== null && (

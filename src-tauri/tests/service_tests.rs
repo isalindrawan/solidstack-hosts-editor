@@ -1,6 +1,7 @@
 use host_editor_lib::dns::{
     builtin_dns_servers, decode_a_response, encode_a_query, extract_hostname_from_input,
-    DnsARecord, DnsProtocol, DnsResolver, DnsServer, DEFAULT_DNS_SERVER_ID,
+    validate_custom_dns_server, DnsARecord, DnsProtocol, DnsResolver, DnsServer,
+    DEFAULT_DNS_SERVER_ID,
 };
 use host_editor_lib::flusher::DnsFlusher;
 use host_editor_lib::hosts::{
@@ -1610,4 +1611,280 @@ fn lookup_dns_bulk_resolves_concurrently_with_bounded_parallelism() {
         "expected bounded concurrency <= 8, max_in_flight was {}",
         max_seen
     );
+}
+
+#[test]
+fn validate_custom_dns_server_accepts_valid_doh_and_udp_tcp_and_rejects_invalid_inputs() {
+    let make_server = |name: &str, protocol: DnsProtocol, endpoint: &str| DnsServer {
+        id: "custom-1".to_string(),
+        name: name.to_string(),
+        protocol,
+        endpoint: endpoint.to_string(),
+        builtin: false,
+    };
+
+    for endpoint in [
+        "https://dns.example.com/dns-query",
+        "https://dns.nextdns.io/abc123",
+        "https://1.1.1.1/dns-query",
+        "https://dns.example.com:8443/dns-query",
+        "https://[2606:4700:4700::1111]:443/dns-query",
+    ] {
+        assert!(
+            validate_custom_dns_server(&make_server("My DoH", DnsProtocol::Doh, endpoint)).is_ok(),
+            "expected valid DoH endpoint '{}'",
+            endpoint
+        );
+    }
+
+    for endpoint in [
+        "",
+        "   ",
+        "http://dns.example.com/dns-query",
+        "dns.example.com/dns-query",
+        "https://",
+        "https:///dns-query",
+        "https://bad host.example.com/dns-query",
+        "https://user@dns.example.com/dns-query",
+        "https://dns.example.com:0/dns-query",
+        "https://dns.example.com:99999/dns-query",
+    ] {
+        assert!(
+            validate_custom_dns_server(&make_server("Bad DoH", DnsProtocol::Doh, endpoint)).is_err(),
+            "expected invalid DoH endpoint '{}'",
+            endpoint
+        );
+    }
+
+    for endpoint in [
+        "10.0.0.53",
+        "10.0.0.53:5353",
+        "::1",
+        "2606:4700:4700::1111",
+        "[2606:4700:4700::1111]:5353",
+        "[::1]",
+    ] {
+        assert!(
+            validate_custom_dns_server(&make_server("My UDP", DnsProtocol::UdpTcp, endpoint))
+                .is_ok(),
+            "expected valid UDP/TCP endpoint '{}'",
+            endpoint
+        );
+    }
+
+    for endpoint in [
+        "",
+        "   ",
+        "dns.example.com",
+        "999.999.1.1",
+        "10.0.0.53:0",
+        "10.0.0.53:99999",
+        "10.0.0.53:abc",
+        "https://1.1.1.1",
+        "[::1]:0",
+    ] {
+        assert!(
+            validate_custom_dns_server(&make_server("Bad UDP", DnsProtocol::UdpTcp, endpoint))
+                .is_err(),
+            "expected invalid UDP/TCP endpoint '{}'",
+            endpoint
+        );
+    }
+
+    assert!(
+        validate_custom_dns_server(&make_server(
+            "   ",
+            DnsProtocol::Doh,
+            "https://dns.example.com/dns-query"
+        ))
+        .is_err()
+    );
+    assert!(
+        validate_custom_dns_server(&make_server("", DnsProtocol::UdpTcp, "10.0.0.53")).is_err()
+    );
+}
+
+#[test]
+fn custom_dns_servers_persist_validate_and_fallback_selection_when_deleted() {
+    let dir = TempDir::new("custom-dns-settings");
+    let app_data = dir.path().join("appdata");
+    fs::create_dir_all(&app_data).unwrap();
+
+    // Backward-compatible deserialization when settings.json lacks customDnsServers
+    fs::write(
+        app_data.join("settings.json"),
+        r#"{"theme":"dark","selectedDnsServerId":"cloudflare-doh"}"#,
+    )
+    .unwrap();
+    let service = AppService::new(dir.path().join("hosts"), app_data.clone());
+    let loaded = service.load_settings().expect("load legacy settings");
+    assert!(loaded.custom_dns_servers.is_empty());
+
+    let custom_doh = DnsServer {
+        id: "custom-nextdns".to_string(),
+        name: "  NextDNS Personal  ".to_string(),
+        protocol: DnsProtocol::Doh,
+        endpoint: "  https://dns.nextdns.io/abc123  ".to_string(),
+        builtin: true, // backend must normalize to false
+    };
+    let custom_udp = DnsServer {
+        id: "custom-lan".to_string(),
+        name: "Office LAN DNS".to_string(),
+        protocol: DnsProtocol::UdpTcp,
+        endpoint: "10.0.0.53".to_string(),
+        builtin: false,
+    };
+
+    let saved = service
+        .save_settings(&AppSettings {
+            theme: ThemePreference::Dark,
+            auto_flush_dns: true,
+            selected_dns_server_id: "custom-nextdns".to_string(),
+            custom_dns_servers: vec![custom_doh.clone(), custom_udp.clone()],
+        })
+        .expect("save custom dns servers");
+
+    assert_eq!(saved.selected_dns_server_id, "custom-nextdns");
+    assert_eq!(saved.custom_dns_servers.len(), 2);
+    assert_eq!(saved.custom_dns_servers[0].name, "NextDNS Personal");
+    assert_eq!(
+        saved.custom_dns_servers[0].endpoint,
+        "https://dns.nextdns.io/abc123"
+    );
+    assert!(!saved.custom_dns_servers[0].builtin);
+
+    // Reload from disk verifies persistence
+    let reloaded = service.load_settings().expect("reload settings");
+    assert_eq!(reloaded, saved);
+
+    // Reject invalid custom server without overwriting existing settings
+    let invalid_err = service
+        .save_settings(&AppSettings {
+            theme: ThemePreference::Dark,
+            auto_flush_dns: true,
+            selected_dns_server_id: "custom-nextdns".to_string(),
+            custom_dns_servers: vec![DnsServer {
+                id: "bad-doh".to_string(),
+                name: "Insecure DoH".to_string(),
+                protocol: DnsProtocol::Doh,
+                endpoint: "http://dns.example.com/dns-query".to_string(),
+                builtin: false,
+            }],
+        })
+        .expect_err("expected invalid custom server error");
+    assert!(invalid_err.to_lowercase().contains("https"));
+
+    // Reject built-in ID collision
+    assert!(service
+        .save_settings(&AppSettings {
+            custom_dns_servers: vec![DnsServer {
+                id: "cloudflare-doh".to_string(),
+                name: "Spoofed".to_string(),
+                protocol: DnsProtocol::Doh,
+                endpoint: "https://dns.example.com/dns-query".to_string(),
+                builtin: false,
+            }],
+            ..AppSettings::default()
+        })
+        .is_err());
+
+    // Previously saved settings remain intact after rejected saves
+    assert_eq!(service.load_settings().unwrap().custom_dns_servers.len(), 2);
+
+    // Deleting the currently selected custom server falls back to DEFAULT_DNS_SERVER_ID
+    let after_delete = service
+        .save_settings(&AppSettings {
+            theme: ThemePreference::Dark,
+            auto_flush_dns: true,
+            selected_dns_server_id: "custom-nextdns".to_string(),
+            custom_dns_servers: vec![custom_udp],
+        })
+        .expect("save after deleting selected custom server");
+    assert_eq!(after_delete.selected_dns_server_id, DEFAULT_DNS_SERVER_ID);
+    assert_eq!(after_delete.custom_dns_servers.len(), 1);
+    assert_eq!(
+        service.load_settings().unwrap().selected_dns_server_id,
+        DEFAULT_DNS_SERVER_ID
+    );
+}
+
+#[test]
+fn lookup_dns_single_and_bulk_route_through_custom_endpoints_and_reject_invalid_servers() {
+    let dir = TempDir::new("custom-dns-lookup");
+    let mut responses = HashMap::new();
+    responses.insert(
+        "intranet.corp".to_string(),
+        Ok(vec![DnsARecord {
+            ip: "10.20.30.40".to_string(),
+            ttl: 90,
+        }]),
+    );
+    responses.insert(
+        "private.example.com".to_string(),
+        Ok(vec![DnsARecord {
+            ip: "203.0.113.55".to_string(),
+            ttl: 240,
+        }]),
+    );
+
+    let fake = Arc::new(FakeDnsResolver::with_responses(responses));
+    let service = AppService::with_dns_resolver(
+        dir.path().join("hosts"),
+        dir.path().join("appdata"),
+        fake.clone(),
+    );
+
+    let custom_doh = DnsServer {
+        id: "custom-doh-1".to_string(),
+        name: "Custom NextDNS".to_string(),
+        protocol: DnsProtocol::Doh,
+        endpoint: "https://dns.nextdns.io/deadbeef".to_string(),
+        builtin: false,
+    };
+    let custom_udp = DnsServer {
+        id: "custom-udp-1".to_string(),
+        name: "Office LAN".to_string(),
+        protocol: DnsProtocol::UdpTcp,
+        endpoint: "10.0.0.53".to_string(),
+        builtin: false,
+    };
+
+    let doh_res = service.lookup_dns_single("https://private.example.com/api", &custom_doh);
+    assert!(doh_res.error.is_none());
+    assert_eq!(doh_res.server_id, "custom-doh-1");
+    assert_eq!(doh_res.server_name, "Custom NextDNS");
+    assert_eq!(doh_res.records[0].ip, "203.0.113.55");
+
+    let udp_res = service.lookup_dns_single("intranet.corp", &custom_udp);
+    assert!(udp_res.error.is_none());
+    assert_eq!(udp_res.server_id, "custom-udp-1");
+    assert_eq!(udp_res.server_name, "Office LAN");
+    assert_eq!(udp_res.records[0].ip, "10.20.30.40");
+
+    let calls = fake.recorded_calls();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[0].1, custom_doh);
+    assert_eq!(calls[1].1, custom_udp);
+
+    // Invalid custom server endpoint returns an error without calling resolver (single and bulk)
+    let bad_custom = DnsServer {
+        id: "custom-bad".to_string(),
+        name: "Bad".to_string(),
+        protocol: DnsProtocol::Doh,
+        endpoint: "http://insecure.example.com/dns-query".to_string(),
+        builtin: false,
+    };
+    let bad_res = service.lookup_dns_single("private.example.com", &bad_custom);
+    assert!(bad_res.records.is_empty());
+    assert!(bad_res.error.as_deref().unwrap().to_lowercase().contains("https"));
+    assert_eq!(fake.recorded_calls().len(), 2);
+
+    let bad_bulk = service.lookup_dns_bulk(
+        vec!["private.example.com".to_string(), "intranet.corp".to_string()],
+        &bad_custom,
+    );
+    assert_eq!(bad_bulk.len(), 2);
+    assert!(bad_bulk.iter().all(|r| r.records.is_empty()
+        && r.error.as_deref().unwrap().to_lowercase().contains("https")));
+    assert_eq!(fake.recorded_calls().len(), 2);
 }
