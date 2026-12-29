@@ -12,6 +12,8 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import { open, save } from "@tauri-apps/plugin-dialog";
 import type {
   AppSettings,
+  DedupPreview,
+  DedupRemovalReason,
   HostEntry,
   HostsDocument,
   LoadedHosts,
@@ -87,6 +89,17 @@ function isEditableTarget(target: EventTarget | null): boolean {
   );
 }
 
+function formatDedupReason(reason: DedupRemovalReason): string {
+  switch (reason) {
+    case "exact_duplicate":
+      return "Exact duplicate";
+    case "superseded_ip":
+      return "Superseded IP";
+    case "disabled_shadow":
+      return "Disabled shadow";
+  }
+}
+
 function App() {
   const [fileMeta, setFileMeta] = useState<{
     path: string;
@@ -114,6 +127,9 @@ function App() {
   const [saveError, setSaveError] = useState<string | null>(null);
   const [pendingUnsavedAction, setPendingUnsavedAction] =
     useState<PendingUnsavedAction | null>(null);
+  const [dedupPreview, setDedupPreview] = useState<DedupPreview | null>(null);
+  const [dedupNotice, setDedupNotice] = useState<string | null>(null);
+  const [loadingDedup, setLoadingDedup] = useState(false);
 
   const isDirty = Boolean(
     history && savedDocument && !documentsEqual(history.present, savedDocument),
@@ -133,6 +149,8 @@ function App() {
       future: [],
     });
     setEditDraft(null);
+    setDedupPreview(null);
+    setDedupNotice(null);
     setValidationErrors([]);
     setSaveError(null);
     setError(null);
@@ -237,6 +255,7 @@ function App() {
   const commitDocument = useCallback((next: HostsDocument) => {
     setValidationErrors([]);
     setSaveError(null);
+    setDedupNotice(null);
     setHistory((prev) => {
       if (!prev || documentsEqual(prev.present, next)) {
         return prev;
@@ -251,6 +270,7 @@ function App() {
 
   const handleUndo = useCallback(() => {
     setEditDraft(null);
+    setDedupNotice(null);
     setValidationErrors([]);
     setSaveError(null);
     setHistory((prev) => {
@@ -266,6 +286,7 @@ function App() {
 
   const handleRedo = useCallback(() => {
     setEditDraft(null);
+    setDedupNotice(null);
     setValidationErrors([]);
     setSaveError(null);
     setHistory((prev) => {
@@ -397,7 +418,8 @@ function App() {
 
   useEffect(() => {
     function onKeyDown(e: globalThis.KeyboardEvent) {
-      if (isAddOpen || pendingUnsavedAction !== null) return;
+      if (isAddOpen || pendingUnsavedAction !== null || dedupPreview !== null)
+        return;
       if (!(e.ctrlKey || e.metaKey) || e.altKey) return;
 
       const key = e.key.toLowerCase();
@@ -425,6 +447,7 @@ function App() {
     handleSaveClick,
     isAddOpen,
     pendingUnsavedAction,
+    dedupPreview,
   ]);
 
   async function handleThemeChange(nextTheme: ThemePreference) {
@@ -450,6 +473,33 @@ function App() {
   function handleCloseAdd() {
     setIsAddOpen(false);
     setAddError(null);
+  }
+
+  async function handleRemoveDuplicatesClick() {
+    if (!history || loadingDedup) return;
+    setEditDraft(null);
+    setDedupNotice(null);
+    setLoadingDedup(true);
+    try {
+      const preview = await invoke<DedupPreview>("preview_deduplication", {
+        document: history.present,
+      });
+      if (preview.totalRemoved === 0) {
+        setDedupNotice("No duplicates or conflicts found.");
+      } else {
+        setDedupPreview(preview);
+      }
+    } catch (err) {
+      setSaveError(extractErrorMessage(err));
+    } finally {
+      setLoadingDedup(false);
+    }
+  }
+
+  function handleConfirmDedup() {
+    if (!dedupPreview) return;
+    commitDocument(dedupPreview.document);
+    setDedupPreview(null);
   }
 
   async function handleAddSubmit(e: FormEvent) {
@@ -621,6 +671,14 @@ function App() {
                 <button
                   type="button"
                   className="btn"
+                  onClick={() => void handleRemoveDuplicatesClick()}
+                  disabled={loadingDedup || saving}
+                >
+                  Remove Duplicates
+                </button>
+                <button
+                  type="button"
+                  className="btn"
                   onClick={handleUndo}
                   disabled={!canUndo}
                   title="Undo (Ctrl+Z)"
@@ -694,6 +752,19 @@ function App() {
                 <p>{saveError}</p>
               </>
             )}
+          </div>
+        )}
+
+        {!loading && !error && dedupNotice && (
+          <div className="info-banner" role="status">
+            <span>{dedupNotice}</span>
+            <button
+              type="button"
+              className="btn btn-sm"
+              onClick={() => setDedupNotice(null)}
+            >
+              Dismiss
+            </button>
           </div>
         )}
 
@@ -962,6 +1033,109 @@ function App() {
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {dedupPreview !== null && (
+        <div
+          className="modal-backdrop"
+          onKeyDown={(e) => {
+            if (e.key === "Escape") setDedupPreview(null);
+          }}
+        >
+          <div
+            className="modal-dialog modal-dialog-wide"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="dedup-preview-title"
+          >
+            <h2 id="dedup-preview-title" className="modal-title">
+              Remove Duplicates &amp; Conflicts
+            </h2>
+            <p className="modal-description">
+              Removing{" "}
+              <strong>
+                {dedupPreview.totalRemoved}{" "}
+                {dedupPreview.totalRemoved === 1 ? "entry" : "entries"}
+              </strong>{" "}
+              across {dedupPreview.groups.length}{" "}
+              {dedupPreview.groups.length === 1 ? "hostname" : "hostnames"}.
+            </p>
+            <div className="dedup-group-list">
+              {dedupPreview.groups.map((group) => (
+                <section key={group.hostname} className="dedup-group">
+                  <div className="dedup-group-header">
+                    <span className="mono">{group.hostname}</span>
+                    <span className="dedup-group-count">
+                      {group.removed.length} to remove
+                    </span>
+                  </div>
+                  <div className="dedup-row dedup-row-keep">
+                    <span className="badge dedup-badge-keep">Keep</span>
+                    <span
+                      className={
+                        group.survivor.enabled
+                          ? "status-pill status-active"
+                          : "status-pill status-disabled"
+                      }
+                    >
+                      {group.survivor.enabled ? "Active" : "Disabled"}
+                    </span>
+                    <span className="mono">{group.survivor.ip}</span>
+                    <span className="mono">{group.survivor.hostname}</span>
+                    {group.survivor.comment && (
+                      <span className="dedup-comment">
+                        {group.survivor.comment}
+                      </span>
+                    )}
+                  </div>
+                  {group.removed.map((item) => (
+                    <div
+                      key={item.entry.id}
+                      className="dedup-row dedup-row-remove"
+                    >
+                      <span className="badge dedup-badge-reason">
+                        {formatDedupReason(item.reason)}
+                      </span>
+                      <span
+                        className={
+                          item.entry.enabled
+                            ? "status-pill status-active"
+                            : "status-pill status-disabled"
+                        }
+                      >
+                        {item.entry.enabled ? "Active" : "Disabled"}
+                      </span>
+                      <span className="mono">{item.entry.ip}</span>
+                      <span className="mono">{item.entry.hostname}</span>
+                      {item.entry.comment && (
+                        <span className="dedup-comment">
+                          {item.entry.comment}
+                        </span>
+                      )}
+                    </div>
+                  ))}
+                </section>
+              ))}
+            </div>
+            <div className="modal-actions">
+              <button
+                type="button"
+                className="btn"
+                onClick={() => setDedupPreview(null)}
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                className="btn btn-primary"
+                onClick={handleConfirmDedup}
+              >
+                Remove {dedupPreview.totalRemoved}{" "}
+                {dedupPreview.totalRemoved === 1 ? "Entry" : "Entries"}
+              </button>
+            </div>
           </div>
         </div>
       )}

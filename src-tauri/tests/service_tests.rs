@@ -1,4 +1,6 @@
-use host_editor_lib::hosts::{HostEntry, HostsNode, UpsertAction, ValidationField};
+use host_editor_lib::hosts::{
+    DedupRemovalReason, HostEntry, HostsNode, UpsertAction, ValidationField,
+};
 use host_editor_lib::service::{AppService, SaveError};
 use host_editor_lib::settings::{AppSettings, ThemePreference};
 use std::fs;
@@ -603,5 +605,197 @@ fn save_hosts_supports_save_as_to_new_path_and_reopening_it() {
     assert_eq!(
         entry_tuple(&reopened.document.nodes[1]),
         Some((true, "10.10.0.5", "custom.env.local", Some("exported")))
+    );
+}
+
+#[test]
+fn preview_deduplication_returns_empty_when_no_duplicates_or_conflicts_exist() {
+    let dir = TempDir::new("dedup-empty");
+    let hosts_path = dir.path().join("hosts");
+    let content = concat!(
+        "# Header comment\r\n",
+        "\r\n",
+        "127.0.0.1\tlocalhost # loopback\r\n",
+        "# 10.0.0.5\tstaging.local\r\n",
+    );
+    fs::write(&hosts_path, content).unwrap();
+
+    let service = AppService::new(hosts_path, dir.path().join("appdata"));
+    let loaded = service.load_hosts(None).expect("load hosts");
+    let original = loaded.document.clone();
+
+    let preview = service.preview_deduplication(&loaded.document);
+
+    assert!(preview.groups.is_empty());
+    assert_eq!(preview.total_removed, 0);
+    assert_eq!(preview.document, original);
+    assert_eq!(loaded.document, original);
+}
+
+#[test]
+fn preview_deduplication_flags_exact_duplicates_and_preserves_comments_and_blanks() {
+    let dir = TempDir::new("dedup-exact");
+    let hosts_path = dir.path().join("hosts");
+    let content = concat!(
+        "# Top comment\r\n",
+        "\r\n",
+        "127.0.0.1\tAPI.LOCAL # first\r\n",
+        "10.0.0.1\tunique.local\r\n",
+        "# Middle prose comment\r\n",
+        "127.0.0.1\tapi.local # second\r\n",
+    );
+    fs::write(&hosts_path, content).unwrap();
+
+    let service = AppService::new(hosts_path, dir.path().join("appdata"));
+    let loaded = service.load_hosts(None).expect("load hosts");
+
+    let preview = service.preview_deduplication(&loaded.document);
+
+    assert_eq!(preview.total_removed, 1);
+    assert_eq!(preview.groups.len(), 1);
+    let group = &preview.groups[0];
+    assert_eq!(group.hostname, "api.local");
+    assert_eq!(group.survivor.ip, "127.0.0.1");
+    assert_eq!(group.survivor.comment.as_deref(), Some("second"));
+    assert_eq!(group.removed.len(), 1);
+    assert_eq!(group.removed[0].reason, DedupRemovalReason::ExactDuplicate);
+    assert_eq!(group.removed[0].entry.comment.as_deref(), Some("first"));
+
+    // Blank lines and prose comments remain untouched in exact order
+    assert_eq!(preview.document.nodes.len(), 5);
+    assert!(matches!(
+        &preview.document.nodes[0],
+        HostsNode::Comment { raw } if raw == "# Top comment"
+    ));
+    assert!(matches!(&preview.document.nodes[1], HostsNode::Blank { .. }));
+    assert_eq!(
+        entry_tuple(&preview.document.nodes[2]),
+        Some((true, "10.0.0.1", "unique.local", None))
+    );
+    assert!(matches!(
+        &preview.document.nodes[3],
+        HostsNode::Comment { raw } if raw == "# Middle prose comment"
+    ));
+    assert_eq!(
+        entry_tuple(&preview.document.nodes[4]),
+        Some((true, "127.0.0.1", "api.local", Some("second")))
+    );
+}
+
+#[test]
+fn preview_deduplication_consolidates_ip_conflicts_keeping_bottom_most_entry() {
+    let dir = TempDir::new("dedup-conflict");
+    let hosts_path = dir.path().join("hosts");
+    let content = concat!(
+        "10.0.0.1\tservice.local # oldest\r\n",
+        "10.0.0.2\tSERVICE.LOCAL # middle\r\n",
+        "10.0.0.3\tservice.local # newest\r\n",
+    );
+    fs::write(&hosts_path, content).unwrap();
+
+    let service = AppService::new(hosts_path, dir.path().join("appdata"));
+    let loaded = service.load_hosts(None).expect("load hosts");
+
+    let preview = service.preview_deduplication(&loaded.document);
+
+    assert_eq!(preview.total_removed, 2);
+    assert_eq!(preview.groups.len(), 1);
+    let group = &preview.groups[0];
+    assert_eq!(group.hostname, "service.local");
+    assert_eq!(group.survivor.ip, "10.0.0.3");
+    assert_eq!(group.removed.len(), 2);
+    assert_eq!(group.removed[0].entry.ip, "10.0.0.1");
+    assert_eq!(group.removed[0].reason, DedupRemovalReason::SupersededIp);
+    assert_eq!(group.removed[1].entry.ip, "10.0.0.2");
+    assert_eq!(group.removed[1].reason, DedupRemovalReason::SupersededIp);
+
+    assert_eq!(preview.document.nodes.len(), 1);
+    assert_eq!(
+        entry_tuple(&preview.document.nodes[0]),
+        Some((true, "10.0.0.3", "service.local", Some("newest")))
+    );
+}
+
+#[test]
+fn preview_deduplication_prioritizes_last_active_over_disabled_entries() {
+    let dir = TempDir::new("dedup-active-priority");
+    let hosts_path = dir.path().join("hosts");
+    let content = concat!(
+        "# 1.1.1.1\tapp.local # leading disabled\r\n",
+        "2.2.2.2\tapp.local # older active diff ip\r\n",
+        "3.3.3.3\tapp.local # older active same ip\r\n",
+        "3.3.3.3\tAPP.LOCAL # last active survivor\r\n",
+        "# 4.4.4.4\tapp.local # trailing disabled\r\n",
+    );
+    fs::write(&hosts_path, content).unwrap();
+
+    let service = AppService::new(hosts_path, dir.path().join("appdata"));
+    let loaded = service.load_hosts(None).expect("load hosts");
+
+    let preview = service.preview_deduplication(&loaded.document);
+
+    assert_eq!(preview.total_removed, 4);
+    assert_eq!(preview.groups.len(), 1);
+    let group = &preview.groups[0];
+    assert_eq!(group.hostname, "app.local");
+    assert!(group.survivor.enabled);
+    assert_eq!(group.survivor.ip, "3.3.3.3");
+    assert_eq!(group.survivor.comment.as_deref(), Some("last active survivor"));
+
+    let reasons: Vec<(&str, DedupRemovalReason)> = group
+        .removed
+        .iter()
+        .map(|r| (r.entry.ip.as_str(), r.reason))
+        .collect();
+    assert_eq!(
+        reasons,
+        vec![
+            ("1.1.1.1", DedupRemovalReason::DisabledShadow),
+            ("2.2.2.2", DedupRemovalReason::SupersededIp),
+            ("3.3.3.3", DedupRemovalReason::ExactDuplicate),
+            ("4.4.4.4", DedupRemovalReason::DisabledShadow),
+        ]
+    );
+
+    assert_eq!(preview.document.nodes.len(), 1);
+    assert_eq!(
+        entry_tuple(&preview.document.nodes[0]),
+        Some((true, "3.3.3.3", "APP.LOCAL", Some("last active survivor")))
+    );
+}
+
+#[test]
+fn preview_deduplication_keeps_last_disabled_when_all_entries_are_disabled() {
+    let dir = TempDir::new("dedup-all-disabled");
+    let hosts_path = dir.path().join("hosts");
+    let content = concat!(
+        "# 10.0.0.1\tpaused.local # old ip\r\n",
+        "# 10.0.0.2\tpaused.local # duplicate ip\r\n",
+        "# 10.0.0.2\tPAUSED.LOCAL # last disabled\r\n",
+    );
+    fs::write(&hosts_path, content).unwrap();
+
+    let service = AppService::new(hosts_path, dir.path().join("appdata"));
+    let loaded = service.load_hosts(None).expect("load hosts");
+
+    let preview = service.preview_deduplication(&loaded.document);
+
+    assert_eq!(preview.total_removed, 2);
+    assert_eq!(preview.groups.len(), 1);
+    let group = &preview.groups[0];
+    assert_eq!(group.hostname, "paused.local");
+    assert!(!group.survivor.enabled);
+    assert_eq!(group.survivor.ip, "10.0.0.2");
+    assert_eq!(group.survivor.comment.as_deref(), Some("last disabled"));
+
+    assert_eq!(group.removed[0].entry.ip, "10.0.0.1");
+    assert_eq!(group.removed[0].reason, DedupRemovalReason::SupersededIp);
+    assert_eq!(group.removed[1].entry.ip, "10.0.0.2");
+    assert_eq!(group.removed[1].reason, DedupRemovalReason::ExactDuplicate);
+
+    assert_eq!(preview.document.nodes.len(), 1);
+    assert_eq!(
+        entry_tuple(&preview.document.nodes[0]),
+        Some((false, "10.0.0.2", "PAUSED.LOCAL", Some("last disabled")))
     );
 }

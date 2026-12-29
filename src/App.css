@@ -483,3 +483,93 @@ body,
   background-color: var(--border-color);
   margin: 0 2px;
 }
+
+.info-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 12px;
+  padding: 10px 14px;
+  border-radius: 8px;
+  border: 1px solid var(--border-color);
+  background-color: var(--bg-surface);
+  color: var(--text-primary);
+  font-size: 13px;
+}
+
+.modal-dialog-wide {
+  max-width: 640px;
+  max-height: 82vh;
+  display: flex;
+  flex-direction: column;
+}
+
+.dedup-group-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  overflow-y: auto;
+  margin-bottom: 14px;
+  padding-right: 2px;
+}
+
+.dedup-group {
+  border: 1px solid var(--border-color);
+  border-radius: 8px;
+  overflow: hidden;
+  background-color: var(--bg-surface-subtle);
+}
+
+.dedup-group-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 12px;
+  border-bottom: 1px solid var(--border-color);
+  font-weight: 600;
+}
+
+.dedup-group-count {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--text-secondary);
+}
+
+.dedup-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 7px 12px;
+  border-bottom: 1px solid var(--border-color);
+  font-size: 13px;
+}
+
+.dedup-row:last-child {
+  border-bottom: none;
+}
+
+.dedup-row-keep {
+  background-color: var(--bg-surface);
+}
+
+.dedup-row-remove {
+  background-color: var(--error-bg);
+}
+
+.dedup-badge-keep {
+  background-color: var(--status-active-bg);
+  color: var(--status-active-text);
+}
+
+.dedup-badge-reason {
+  background-color: var(--badge-unsaved-bg);
+  color: var(--badge-unsaved-text);
+}
+
+.dedup-comment {
+  color: var(--text-secondary);
+  font-size: 12px;
+}
