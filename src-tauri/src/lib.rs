@@ -1,14 +1,40 @@
-// Learn more about Tauri commands at https://tauri.app/develop/calling-rust/
+pub mod hosts;
+pub mod service;
+pub mod settings;
+
+use crate::service::{AppService, LoadedHosts};
+use crate::settings::AppSettings;
+use std::path::PathBuf;
+use tauri::State;
+
 #[tauri::command]
-fn greet(name: &str) -> String {
-    format!("Hello, {}! You've been greeted from Rust!", name)
+fn load_hosts(path: Option<String>, state: State<'_, AppService>) -> Result<LoadedHosts, String> {
+    state.load_hosts(path.map(PathBuf::from))
+}
+
+#[tauri::command]
+fn load_settings(state: State<'_, AppService>) -> Result<AppSettings, String> {
+    state.load_settings()
+}
+
+#[tauri::command]
+fn save_settings(
+    settings: AppSettings,
+    state: State<'_, AppService>,
+) -> Result<AppSettings, String> {
+    state.save_settings(&settings)
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
+        .manage(AppService::default_windows())
         .plugin(tauri_plugin_opener::init())
-        .invoke_handler(tauri::generate_handler![greet])
+        .invoke_handler(tauri::generate_handler![
+            load_hosts,
+            load_settings,
+            save_settings
+        ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
 }
