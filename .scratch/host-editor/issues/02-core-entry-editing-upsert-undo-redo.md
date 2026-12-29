@@ -4,15 +4,15 @@
 
 **Blocked by:** 01: Tracer Bullet — Elevated Startup, Hosts Parsing, Table View & Theme
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] Users can open an Add Manual flow to enter an IP address, hostname, and optional inline comment and add it to the draft.
-- [ ] Adding a hostname that does not yet exist (matched case-insensitively) appends a new active entry to the draft.
-- [ ] Adding a hostname that already exists and is active updates its IP (and comment if provided) in place rather than creating a duplicate row.
-- [ ] Adding a hostname that already exists and is disabled updates its IP (and comment if provided) and automatically enables (uncomments) the entry.
-- [ ] If multiple pre-existing rows share the hostname being added, the upsert updates the surviving target (preferring the last active match, otherwise the last disabled match), ensures it is enabled, and removes the stale duplicate matches for that hostname.
-- [ ] Users can edit an existing entry's IP address, hostname, or inline comment in the Table View.
-- [ ] Users can toggle any entry between Enabled and Disabled with a single click and delete any entry from the draft.
-- [ ] Any modification that makes the draft differ from the last loaded/saved state displays a visible unsaved-changes indicator; reverting back to the saved state clears the indicator.
-- [ ] Full Undo and Redo (toolbar controls and standard keyboard shortcuts) reverse and replay every draft edit cleanly (add, edit, delete, toggle, and upsert).
-- [ ] Backend service tests verify all upsert edge cases (new, update active, update and auto-enable disabled, case-insensitive matching, multi-match consolidation), and frontend `mockIPC` tests verify all CRUD, dirty-state, and Undo/Redo interactions.
+- [x] Users can open an Add Manual flow to enter an IP address, hostname, and optional inline comment and add it to the draft.
+- [x] Adding a hostname that does not yet exist (matched case-insensitively) appends a new active entry to the draft.
+- [x] Adding a hostname that already exists and is active updates its IP (and comment if provided) in place rather than creating a duplicate row.
+- [x] Adding a hostname that already exists and is disabled updates its IP (and comment if provided) and automatically enables (uncomments) the entry.
+- [x] If multiple pre-existing rows share the hostname being added, the upsert updates the surviving target (preferring the last active match, otherwise the last disabled match), ensures it is enabled, and removes the stale duplicate matches for that hostname.
+- [x] Users can edit an existing entry's IP address, hostname, or inline comment in the Table View.
+- [x] Users can toggle any entry between Enabled and Disabled with a single click and delete any entry from the draft.
+- [x] Any modification that makes the draft differ from the last loaded/saved state displays a visible unsaved-changes indicator; reverting back to the saved state clears the indicator.
+- [x] Full Undo and Redo (toolbar controls and standard keyboard shortcuts) reverse and replay every draft edit cleanly (add, edit, delete, toggle, and upsert).
+- [x] Backend service tests verify all upsert edge cases (new, update active, update and auto-enable disabled, case-insensitive matching, multi-match consolidation), and frontend `mockIPC` tests verify all CRUD, dirty-state, and Undo/Redo interactions.
