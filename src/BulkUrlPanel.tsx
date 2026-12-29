@@ -1,4 +1,4 @@
-import { useMemo, useState, type FormEvent } from "react";
+import { useMemo, useRef, useState, type FormEvent } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import type { DnsARecord, DnsLookupResult, DnsServer } from "./types";
 
@@ -50,6 +50,9 @@ export function BulkUrlPanel({
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [rows, setRows] = useState<BulkRowState[]>([]);
+  const lookupGenRef = useRef(0);
+
+  const anyRetrying = useMemo(() => rows.some((row) => row.retrying), [rows]);
 
   const readyItems = useMemo<BulkReadyEntry[]>(() => {
     const items: BulkReadyEntry[] = [];
@@ -75,13 +78,14 @@ export function BulkUrlPanel({
 
   async function handleLookupAll(e: FormEvent) {
     e.preventDefault();
-    if (loading || applying) return;
+    if (loading || applying || anyRetrying) return;
 
     if (!bulkInput.trim()) {
       setError("Enter at least one URL or domain name.");
       return;
     }
 
+    const gen = ++lookupGenRef.current;
     setLoading(true);
     setError(null);
     try {
@@ -90,6 +94,7 @@ export function BulkUrlPanel({
         inputs,
         server: selectedDnsServer,
       });
+      if (lookupGenRef.current !== gen) return;
       setRows(
         results.map((result) => ({
           result,
@@ -99,9 +104,12 @@ export function BulkUrlPanel({
         })),
       );
     } catch (err) {
+      if (lookupGenRef.current !== gen) return;
       setError(err instanceof Error ? err.message : String(err));
     } finally {
-      setLoading(false);
+      if (lookupGenRef.current === gen) {
+        setLoading(false);
+      }
     }
   }
 
@@ -123,6 +131,7 @@ export function BulkUrlPanel({
     const target = rows[index];
     if (!target || target.retrying || loading || applying) return;
 
+    const gen = lookupGenRef.current;
     setRows((prev) =>
       prev.map((row, i) => (i === index ? { ...row, retrying: true } : row)),
     );
@@ -132,6 +141,7 @@ export function BulkUrlPanel({
         input: target.result.input,
         server: selectedDnsServer,
       });
+      if (lookupGenRef.current !== gen) return;
       setRows((prev) =>
         prev.map((row, i) =>
           i === index
@@ -145,6 +155,7 @@ export function BulkUrlPanel({
         ),
       );
     } catch (err) {
+      if (lookupGenRef.current !== gen) return;
       const message = err instanceof Error ? err.message : String(err);
       setRows((prev) =>
         prev.map((row, i) =>
@@ -157,6 +168,16 @@ export function BulkUrlPanel({
             : row,
         ),
       );
+    }
+  }
+
+  async function handleApplyClick() {
+    if (readyItems.length === 0 || loading || applying || anyRetrying) return;
+    setError(null);
+    try {
+      await onApplyAll(readyItems);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
     }
   }
 
@@ -224,7 +245,7 @@ export function BulkUrlPanel({
           <button
             type="submit"
             className="btn btn-primary bulk-lookup-btn"
-            disabled={loading || applying}
+            disabled={loading || applying || anyRetrying}
           >
             {loading ? "Looking up..." : "Lookup All"}
           </button>
@@ -347,8 +368,8 @@ export function BulkUrlPanel({
         <button
           type="button"
           className="btn btn-primary"
-          disabled={readyItems.length === 0 || loading || applying}
-          onClick={() => void onApplyAll(readyItems)}
+          disabled={readyItems.length === 0 || loading || applying || anyRetrying}
+          onClick={() => void handleApplyClick()}
         >
           {applying
             ? "Applying..."

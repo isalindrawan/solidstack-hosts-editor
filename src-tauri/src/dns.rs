@@ -1,16 +1,27 @@
 use crate::hosts::is_valid_hostname;
 use serde::{Deserialize, Serialize};
+use std::collections::hash_map::RandomState;
 use std::collections::HashSet;
+use std::hash::{BuildHasher, Hash, Hasher};
 use std::io::{Read, Write};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpStream, ToSocketAddrs, UdpSocket};
-use std::sync::atomic::{AtomicU16, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 pub const DEFAULT_DNS_SERVER_ID: &str = "cloudflare-doh";
 const DEFAULT_DNS_TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_UDP_PACKET_SIZE: usize = 4096;
 
-static TX_ID_COUNTER: AtomicU16 = AtomicU16::new(1);
+fn random_tx_id() -> u16 {
+    let mut hasher = RandomState::new().build_hasher();
+    Instant::now().hash(&mut hasher);
+    let hash = hasher.finish();
+    let id = (hash as u16) ^ ((hash >> 16) as u16);
+    if id == 0 {
+        1
+    } else {
+        id
+    }
+}
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -161,7 +172,10 @@ fn validate_doh_endpoint(endpoint: &str) -> Result<(), String> {
         authority
     };
 
-    if host.is_empty() || (host.parse::<Ipv4Addr>().is_err() && !is_valid_hostname(host)) {
+    let normalized_host = host.strip_suffix('.').unwrap_or(host);
+    if normalized_host.is_empty()
+        || (host.parse::<Ipv4Addr>().is_err() && !is_valid_hostname(normalized_host))
+    {
         return Err(format!("Invalid host '{}' in DoH endpoint.", host));
     }
 
@@ -461,7 +475,7 @@ impl NativeDnsResolver {
 
     fn resolve_udp_tcp(&self, hostname: &str, endpoint: &str) -> Result<Vec<DnsARecord>, String> {
         let addr = parse_dns_socket_addr(endpoint)?;
-        let tx_id = TX_ID_COUNTER.fetch_add(1, Ordering::Relaxed).max(1);
+        let tx_id = random_tx_id();
         let query = encode_a_query(hostname, tx_id)?;
 
         let bind_addr = if addr.is_ipv6() {
@@ -477,14 +491,17 @@ impl NativeDnsResolver {
         socket
             .set_write_timeout(Some(self.timeout))
             .map_err(|e| format!("Failed to configure UDP write timeout: {}", e))?;
+        socket
+            .connect(addr)
+            .map_err(|e| format!("Failed to connect UDP socket to '{}': {}", endpoint, e))?;
 
         socket
-            .send_to(&query, addr)
+            .send(&query)
             .map_err(|e| format!("Failed to send DNS query to '{}': {}", endpoint, e))?;
 
         let mut buf = vec![0u8; MAX_UDP_PACKET_SIZE];
-        let (size, _) = socket
-            .recv_from(&mut buf)
+        let size = socket
+            .recv(&mut buf)
             .map_err(|e| format!("DNS query to '{}' timed out or failed: {}", endpoint, e))?;
 
         let (records, truncated) = decode_a_response(&buf[..size], Some(tx_id))?;

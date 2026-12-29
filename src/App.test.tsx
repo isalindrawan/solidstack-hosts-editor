@@ -3,6 +3,7 @@ import { clearMocks, mockIPC, mockWindows } from "@tauri-apps/api/mocks";
 import { emit } from "@tauri-apps/api/event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import App from "./App";
+import { validateCustomDnsServerInput } from "./DnsServersDialog";
 import type { HostEntry, HostsDocument, LoadedHosts } from "./types";
 
 const SYSTEM_HOSTS_PATH = "C:\\Windows\\System32\\drivers\\etc\\hosts";
@@ -1968,14 +1969,14 @@ describe("App (Ticket 08: DNS Lookup Presets, Single Add from URL & Row Re-looku
     render(<App />);
     expect(await screen.findByText("staging.local")).toBeInTheDocument();
 
-    // Re-lookup disabled staging.local -> single IP updates & re-enables with Quad9 metadata
+    // Re-lookup disabled staging.local -> single IP updates in place, preserving Disabled state
     fireEvent.click(screen.getByRole("button", { name: /re-lookup staging\.local/i }));
 
     await waitFor(() => {
       expect(screen.getByText("10.0.0.77")).toBeInTheDocument();
     });
     const stagingRow = screen.getByText("staging.local").closest("tr")!;
-    expect(within(stagingRow).getByText("Active")).toBeInTheDocument();
+    expect(within(stagingRow).getByText("Disabled")).toBeInTheDocument();
     expect(within(stagingRow).getByText(/180s/i)).toBeInTheDocument();
     expect(within(stagingRow).getByText(/quad9 \(doh\)/i)).toBeInTheDocument();
 
@@ -2563,5 +2564,503 @@ describe("App (Ticket 09: Custom DNS Server Management & Persistence)", () => {
     fireEvent.click(screen.getByRole("button", { name: /add from url/i }));
     const urlDialog = screen.getByRole("dialog", { name: /add from url/i });
     expect(within(urlDialog).getByLabelText(/dns server/i)).toHaveValue("cloudflare-doh");
+  });
+});
+
+describe("App (Code Review Regression Tests)", () => {
+  beforeEach(() => {
+    mockMatchMedia(false);
+    delete document.documentElement.dataset.theme;
+  });
+
+  afterEach(() => {
+    clearMocks();
+  });
+
+  it("updates only the clicked row in place on Re-lookup without calling upsert_host_entry or removing duplicate siblings", async () => {
+    let upsertCalls = 0;
+    let lookupCalls = 0;
+
+    mockIPC((cmd, args) => {
+      if (cmd === "load_hosts") {
+        return {
+          path: SYSTEM_HOSTS_PATH,
+          isSystemHosts: true,
+          rawText: "",
+          document: {
+            nodes: [
+              {
+                kind: "entry",
+                id: "entry-1",
+                enabled: false,
+                ip: "10.0.0.1",
+                hostname: "dup.local",
+                comment: "first",
+              },
+              {
+                kind: "entry",
+                id: "entry-2",
+                enabled: true,
+                ip: "10.0.0.2",
+                hostname: "dup.local",
+                comment: "second",
+              },
+            ],
+          },
+        };
+      }
+      if (cmd === "load_settings") {
+        return { theme: "system", selectedDnsServerId: "cloudflare-doh" };
+      }
+      if (cmd === "lookup_dns_single") {
+        lookupCalls += 1;
+        const payload = args as { input: string; server: { id: string; name: string } };
+        if (lookupCalls === 1) {
+          return {
+            input: payload.input,
+            hostname: payload.input,
+            records: [{ ip: "198.51.100.10", ttl: 60 }],
+            serverId: payload.server.id,
+            serverName: payload.server.name,
+            error: null,
+          };
+        }
+        return {
+          input: payload.input,
+          hostname: payload.input,
+          records: [
+            { ip: "198.51.100.20", ttl: 90 },
+            { ip: "198.51.100.21", ttl: 120 },
+          ],
+          serverId: payload.server.id,
+          serverName: payload.server.name,
+          error: null,
+        };
+      }
+      if (cmd === "upsert_host_entry") {
+        upsertCalls += 1;
+        return null;
+      }
+      return null;
+    });
+
+    render(<App />);
+    const relookupButtons = await screen.findAllByRole("button", {
+      name: /re-lookup dup\.local/i,
+    });
+    expect(relookupButtons).toHaveLength(2);
+
+    // Single-IP Re-lookup on first (disabled) row preserves Disabled and leaves sibling intact
+    fireEvent.click(relookupButtons[0]);
+    await waitFor(() => {
+      expect(screen.getByText("198.51.100.10")).toBeInTheDocument();
+    });
+    expect(screen.getByText("10.0.0.2")).toBeInTheDocument();
+    const firstRow = screen.getByText("198.51.100.10").closest("tr")!;
+    expect(within(firstRow).getByText("Disabled")).toBeInTheDocument();
+
+    // Multi-IP picker Re-lookup on second (active) row updates only that row
+    fireEvent.click(
+      screen.getAllByRole("button", { name: /re-lookup dup\.local/i })[1],
+    );
+    const picker = await screen.findByRole("dialog", { name: /select ip/i });
+    fireEvent.click(within(picker).getAllByRole("button", { name: /^select$/i })[1]);
+
+    await waitFor(() => {
+      expect(screen.getByText("198.51.100.21")).toBeInTheDocument();
+    });
+    expect(screen.getByText("198.51.100.10")).toBeInTheDocument();
+    expect(upsertCalls).toBe(0);
+  });
+
+  it("does not display stale DNS lookup metadata after manual edit or undo + reused entry ID", async () => {
+    mockIPC((cmd, args) => {
+      if (cmd === "load_hosts") {
+        return makeInitialHosts();
+      }
+      if (cmd === "load_settings") {
+        return { theme: "system", selectedDnsServerId: "cloudflare-doh" };
+      }
+      if (cmd === "lookup_dns_single") {
+        const payload = args as { input: string; server: { id: string; name: string } };
+        return {
+          input: payload.input,
+          hostname: "fresh.example.com",
+          records: [{ ip: "93.184.216.34", ttl: 300 }],
+          serverId: payload.server.id,
+          serverName: payload.server.name,
+          error: null,
+        };
+      }
+      if (cmd === "upsert_host_entry") {
+        const payload = args as {
+          document: HostsDocument;
+          ip: string;
+          hostname: string;
+          comment: string | null;
+        };
+        return mockUpsertInMemory(
+          payload.document,
+          payload.ip,
+          payload.hostname,
+          payload.comment,
+        );
+      }
+      return null;
+    });
+
+    render(<App />);
+    expect(await screen.findByText("localhost")).toBeInTheDocument();
+
+    // Add from URL -> shows TTL metadata
+    fireEvent.click(screen.getByRole("button", { name: /add from url/i }));
+    const urlDialog = screen.getByRole("dialog", { name: /add from url/i });
+    fireEvent.change(within(urlDialog).getByLabelText(/url or domain/i), {
+      target: { value: "fresh.example.com" },
+    });
+    fireEvent.click(within(urlDialog).getByRole("button", { name: /^lookup$/i }));
+    const freshHost = await screen.findByText("fresh.example.com");
+    const freshRow = freshHost.closest("tr")!;
+    expect(within(freshRow).getByText(/ttl 300s/i)).toBeInTheDocument();
+
+    // Manually edit IP -> metadata clears
+    fireEvent.click(screen.getByRole("button", { name: /edit fresh\.example\.com/i }));
+    fireEvent.change(screen.getByLabelText(/edit ip address/i), {
+      target: { value: "10.99.99.99" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: /save changes/i }));
+    expect(screen.getByText("10.99.99.99")).toBeInTheDocument();
+    expect(within(freshRow).queryByText(/ttl 300s/i)).not.toBeInTheDocument();
+
+    // Undo twice (back to before DNS add), then manually add a new entry reusing the same entry ID
+    fireEvent.click(screen.getByRole("button", { name: /^undo$/i }));
+    fireEvent.click(screen.getByRole("button", { name: /^undo$/i }));
+    expect(screen.queryByText("fresh.example.com")).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: /add entry/i }));
+    const addDialog = screen.getByRole("dialog", { name: /add host entry/i });
+    fireEvent.change(within(addDialog).getByLabelText(/ip address/i), {
+      target: { value: "10.1.2.3" },
+    });
+    fireEvent.change(within(addDialog).getByLabelText(/hostname/i), {
+      target: { value: "manual.local" },
+    });
+    fireEvent.click(within(addDialog).getByRole("button", { name: /^add$/i }));
+
+    const manualHost = await screen.findByText("manual.local");
+    const manualRow = manualHost.closest("tr")!;
+    expect(within(manualRow).queryByText(/ttl 300s/i)).not.toBeInTheDocument();
+  });
+
+  it("reverts uncommitted Raw Text View edits on Undo without popping history and syncs normalized rawText on Save", async () => {
+    mockIPC((cmd, args) => {
+      if (cmd === "load_hosts") {
+        return makeInitialHosts();
+      }
+      if (cmd === "load_settings") {
+        return { theme: "system", autoFlushDns: false };
+      }
+      if (cmd === "serialize_hosts") {
+        const payload = args as { document: HostsDocument };
+        return mockSerializeInMemory(payload.document);
+      }
+      if (cmd === "parse_raw_hosts") {
+        const payload = args as { rawText: string };
+        return mockParseRawInMemory(payload.rawText);
+      }
+      if (cmd === "save_hosts") {
+        return {
+          path: SYSTEM_HOSTS_PATH,
+          isSystemHosts: true,
+          rawText: "127.0.0.1\tlocalhost # normalized\r\n",
+          backup: null,
+          flushResult: null,
+        };
+      }
+      return null;
+    });
+
+    render(<App />);
+    expect(await screen.findByText("localhost")).toBeInTheDocument();
+
+    // Make a table edit so history.past is non-empty
+    fireEvent.click(screen.getByRole("button", { name: /toggle staging\.local/i }));
+    expect(screen.getByText(/unsaved changes/i)).toBeInTheDocument();
+
+    // Switch to Raw Text View and introduce an uncommitted invalid edit
+    fireEvent.click(screen.getByRole("button", { name: /raw text view/i }));
+    const textarea = (await screen.findByLabelText(
+      /raw hosts file content/i,
+    )) as HTMLTextAreaElement;
+    const baseline = textarea.value;
+    fireEvent.change(textarea, { target: { value: "999.999.1.1 bad.local\n" } });
+    fireEvent.click(screen.getByRole("button", { name: /table view/i }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(/raw text syntax error/i);
+
+    // Undo reverts uncommitted raw edits and clears syntax errors without popping history.past
+    fireEvent.click(screen.getByRole("button", { name: /^undo$/i }));
+    expect(textarea.value).toBe(baseline);
+    expect(screen.queryByText(/raw text syntax error/i)).not.toBeInTheDocument();
+
+    // Edit raw text validly and Save -> textarea syncs to normalized saved.rawText
+    fireEvent.change(textarea, {
+      target: { value: "127.0.0.1   localhost # normalized\n" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: /^save$/i }));
+
+    await waitFor(() => {
+      expect(textarea.value).toBe("127.0.0.1\tlocalhost # normalized\n");
+    });
+    expect(screen.queryByText(/unsaved changes/i)).not.toBeInTheDocument();
+  });
+
+  it("surfaces Bulk Apply All errors inside BulkUrlPanel and disables Lookup All / Apply All while retrying", async () => {
+    let resolveRetry!: (value: unknown) => void;
+    const retryPromise = new Promise((resolve) => {
+      resolveRetry = resolve;
+    });
+
+    mockIPC((cmd) => {
+      if (cmd === "load_hosts") {
+        return makeInitialHosts();
+      }
+      if (cmd === "load_settings") {
+        return { theme: "system", selectedDnsServerId: "cloudflare-doh" };
+      }
+      if (cmd === "lookup_dns_bulk") {
+        return [
+          {
+            input: "ok.example.com",
+            hostname: "ok.example.com",
+            records: [{ ip: "93.184.216.34", ttl: 120 }],
+            serverId: "cloudflare-doh",
+            serverName: "Cloudflare (DoH)",
+            error: null,
+          },
+          {
+            input: "flaky.example.com",
+            hostname: "flaky.example.com",
+            records: [],
+            serverId: "cloudflare-doh",
+            serverName: "Cloudflare (DoH)",
+            error: "DNS server failure (SERVFAIL).",
+          },
+        ];
+      }
+      if (cmd === "lookup_dns_single") {
+        return retryPromise;
+      }
+      if (cmd === "upsert_host_entry") {
+        throw "Simulated bulk apply failure";
+      }
+      return null;
+    });
+
+    render(<App />);
+    expect(await screen.findByText("localhost")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: /add from url/i }));
+    const dialog = screen.getByRole("dialog", { name: /add from url/i });
+    fireEvent.click(within(dialog).getByRole("button", { name: /^bulk$/i }));
+
+    fireEvent.change(within(dialog).getByLabelText(/urls or domains/i), {
+      target: { value: "ok.example.com\nflaky.example.com" },
+    });
+    fireEvent.click(within(dialog).getByRole("button", { name: /lookup all/i }));
+
+    expect(await within(dialog).findByText("ok.example.com")).toBeInTheDocument();
+
+    // Start row retry -> Lookup All and Apply All must be disabled while retrying
+    fireEvent.click(within(dialog).getByRole("button", { name: /retry flaky\.example\.com/i }));
+    expect(within(dialog).getByRole("button", { name: /lookup all/i })).toBeDisabled();
+    expect(within(dialog).getByRole("button", { name: /apply all/i })).toBeDisabled();
+
+    // Resolve retry -> buttons re-enable
+    resolveRetry({
+      input: "flaky.example.com",
+      hostname: "flaky.example.com",
+      records: [{ ip: "93.184.216.35", ttl: 60 }],
+      serverId: "cloudflare-doh",
+      serverName: "Cloudflare (DoH)",
+      error: null,
+    });
+    expect(await within(dialog).findByText("93.184.216.35")).toBeInTheDocument();
+    expect(within(dialog).getByRole("button", { name: /apply all \(2\)/i })).not.toBeDisabled();
+
+    // Apply All failure must surface inside the modal's inline alert
+    fireEvent.click(within(dialog).getByRole("button", { name: /apply all \(2\)/i }));
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent(
+      /simulated bulk apply failure/i,
+    );
+  });
+
+  it("ignores stale read_backup responses when switching backup selection rapidly and guards Restore Backup on unsaved changes", async () => {
+    let resolveSlowBackup!: (value: unknown) => void;
+    const slowBackupPromise = new Promise((resolve) => {
+      resolveSlowBackup = resolve;
+    });
+
+    const backup1 = {
+      id: "backup-1",
+      filename: "hosts-1.bak",
+      sourcePath: SYSTEM_HOSTS_PATH,
+      createdAt: "2026-01-02T10:00:00Z",
+      sizeBytes: 30,
+    };
+    const backup2 = {
+      id: "backup-2",
+      filename: "hosts-2.bak",
+      sourcePath: SYSTEM_HOSTS_PATH,
+      createdAt: "2026-01-01T10:00:00Z",
+      sizeBytes: 30,
+    };
+
+    mockIPC((cmd, args) => {
+      if (cmd === "load_hosts") {
+        return makeInitialHosts();
+      }
+      if (cmd === "load_settings") {
+        return { theme: "system", autoFlushDns: true };
+      }
+      if (cmd === "list_backups") {
+        return [backup1, backup2];
+      }
+      if (cmd === "read_backup") {
+        const { backupId } = args as { backupId: string };
+        if (backupId === "backup-1") {
+          return slowBackupPromise;
+        }
+        return {
+          backup: backup2,
+          rawText: "10.0.0.2\tnewer-selected.local\r\n",
+        };
+      }
+      return null;
+    });
+
+    render(<App />);
+    expect(await screen.findByText("localhost")).toBeInTheDocument();
+
+    // Make an unsaved edit -> Restore Backup prompts Unsaved Changes
+    fireEvent.click(screen.getByRole("button", { name: /toggle localhost/i }));
+    fireEvent.click(screen.getByRole("button", { name: /restore backup/i }));
+
+    const unsavedDialog = await screen.findByRole("dialog", {
+      name: /unsaved changes/i,
+    });
+    expect(unsavedDialog).toHaveTextContent(/before restoring a backup/i);
+
+    // Cancel keeps dialog closed
+    fireEvent.click(within(unsavedDialog).getByRole("button", { name: /^cancel$/i }));
+    expect(screen.queryByRole("dialog", { name: /restore backup/i })).not.toBeInTheDocument();
+
+    // Discard opens Restore Backup dialog (starts loading backup-1 slowly)
+    fireEvent.click(screen.getByRole("button", { name: /restore backup/i }));
+    const unsavedDialog2 = await screen.findByRole("dialog", {
+      name: /unsaved changes/i,
+    });
+    fireEvent.click(within(unsavedDialog2).getByRole("button", { name: /^discard$/i }));
+
+    const restoreDialog = await screen.findByRole("dialog", {
+      name: /restore backup/i,
+    });
+    // Click backup-2 while backup-1 is still in flight
+    fireEvent.click(await within(restoreDialog).findByText("2026-01-01T10:00:00Z"));
+    expect(
+      await within(restoreDialog).findByText(/newer-selected\.local/i),
+    ).toBeInTheDocument();
+
+    // Now resolve slow backup-1 -> must NOT overwrite backup-2's preview
+    resolveSlowBackup({
+      backup: backup1,
+      rawText: "10.0.0.1\tstale-preview.local\r\n",
+    });
+    await waitFor(() => {
+      expect(
+        within(restoreDialog).getByText(/newer-selected\.local/i),
+      ).toBeInTheDocument();
+    });
+    expect(
+      within(restoreDialog).queryByText(/stale-preview\.local/i),
+    ).not.toBeInTheDocument();
+  });
+
+  it("allows selecting the active DNS server directly from DnsServersDialog for Table View Re-lookup", async () => {
+    const savedServerIds: string[] = [];
+    const lookupServerIds: string[] = [];
+
+    mockIPC((cmd, args) => {
+      if (cmd === "load_hosts") {
+        return makeInitialHosts();
+      }
+      if (cmd === "load_settings") {
+        return {
+          theme: "system",
+          autoFlushDns: true,
+          selectedDnsServerId: "cloudflare-doh",
+          customDnsServers: [],
+        };
+      }
+      if (cmd === "save_settings") {
+        const payload = args as { settings: { selectedDnsServerId: string } };
+        savedServerIds.push(payload.settings.selectedDnsServerId);
+        return payload.settings;
+      }
+      if (cmd === "lookup_dns_single") {
+        const payload = args as { input: string; server: { id: string; name: string } };
+        lookupServerIds.push(payload.server.id);
+        return {
+          input: payload.input,
+          hostname: payload.input,
+          records: [{ ip: "203.0.113.88", ttl: 100 }],
+          serverId: payload.server.id,
+          serverName: payload.server.name,
+          error: null,
+        };
+      }
+      return null;
+    });
+
+    render(<App />);
+    expect(await screen.findByText("localhost")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: /dns servers/i }));
+    const manager = await screen.findByRole("dialog", {
+      name: /manage dns servers/i,
+    });
+
+    fireEvent.click(
+      within(manager).getByRole("button", { name: /select google \(doh\)/i }),
+    );
+    await waitFor(() => {
+      expect(savedServerIds).toContain("google-doh");
+    });
+
+    fireEvent.click(within(manager).getByRole("button", { name: /^close$/i }));
+    fireEvent.click(screen.getByRole("button", { name: /re-lookup localhost/i }));
+
+    await waitFor(() => {
+      expect(lookupServerIds).toEqual(["google-doh"]);
+    });
+  });
+
+  it("validates DoH trailing-dot hostnames identically to backend", () => {
+    expect(
+      validateCustomDnsServerInput(
+        "FQDN DoH",
+        "doh",
+        "https://dns.example.com./dns-query",
+      ),
+    ).toBeNull();
+    expect(
+      validateCustomDnsServerInput(
+        "Double Dot DoH",
+        "doh",
+        "https://dns.example.com../dns-query",
+      ),
+    ).not.toBeNull();
+    expect(
+      validateCustomDnsServerInput("Root Dot DoH", "doh", "https://./dns-query"),
+    ).not.toBeNull();
   });
 });

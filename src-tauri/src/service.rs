@@ -263,22 +263,23 @@ impl AppService {
         builtin_dns_servers()
     }
 
-    pub fn lookup_dns_single(&self, input: &str, server: &DnsServer) -> DnsLookupResult {
-        if !server.builtin {
-            if let Err(err) = validate_custom_dns_server(server) {
-                return DnsLookupResult {
-                    input: input.to_string(),
-                    hostname: String::new(),
-                    records: Vec::new(),
-                    server_id: server.id.clone(),
-                    server_name: server.name.clone(),
-                    error: Some(err),
-                };
-            }
+    fn resolve_authoritative_server(server: &DnsServer) -> Result<DnsServer, String> {
+        if let Some(preset) = builtin_dns_servers()
+            .into_iter()
+            .find(|preset| preset.id == server.id)
+        {
+            return Ok(preset);
         }
 
-        let hostname = match extract_hostname_from_input(input) {
-            Ok(h) => h,
+        let mut custom = server.clone();
+        custom.builtin = false;
+        validate_custom_dns_server(&custom)?;
+        Ok(custom)
+    }
+
+    pub fn lookup_dns_single(&self, input: &str, server: &DnsServer) -> DnsLookupResult {
+        let resolved_server = match Self::resolve_authoritative_server(server) {
+            Ok(s) => s,
             Err(err) => {
                 return DnsLookupResult {
                     input: input.to_string(),
@@ -291,33 +292,50 @@ impl AppService {
             }
         };
 
-        self.resolve_hostname(input, hostname, server)
+        let hostname = match extract_hostname_from_input(input) {
+            Ok(h) => h,
+            Err(err) => {
+                return DnsLookupResult {
+                    input: input.to_string(),
+                    hostname: String::new(),
+                    records: Vec::new(),
+                    server_id: resolved_server.id.clone(),
+                    server_name: resolved_server.name.clone(),
+                    error: Some(err),
+                };
+            }
+        };
+
+        self.resolve_hostname(input, hostname, &resolved_server)
     }
 
     pub fn lookup_dns_bulk(&self, inputs: Vec<String>, server: &DnsServer) -> Vec<DnsLookupResult> {
-        let server_error = if !server.builtin {
-            validate_custom_dns_server(server).err()
-        } else {
-            None
-        };
+        let resolved_server = Self::resolve_authoritative_server(server);
 
         let mut results: Vec<Option<DnsLookupResult>> = Vec::new();
         let mut to_resolve: Vec<(usize, String, String)> = Vec::new();
         let mut seen_hostnames: HashSet<String> = HashSet::new();
 
+        let active_server = match resolved_server {
+            Ok(s) => s,
+            Err(err) => {
+                return inputs
+                    .into_iter()
+                    .filter(|input| !input.trim().is_empty())
+                    .map(|input| DnsLookupResult {
+                        input,
+                        hostname: String::new(),
+                        records: Vec::new(),
+                        server_id: server.id.clone(),
+                        server_name: server.name.clone(),
+                        error: Some(err.clone()),
+                    })
+                    .collect();
+            }
+        };
+
         for input in inputs {
             if input.trim().is_empty() {
-                continue;
-            }
-            if let Some(ref err) = server_error {
-                results.push(Some(DnsLookupResult {
-                    input,
-                    hostname: String::new(),
-                    records: Vec::new(),
-                    server_id: server.id.clone(),
-                    server_name: server.name.clone(),
-                    error: Some(err.clone()),
-                }));
                 continue;
             }
             match extract_hostname_from_input(&input) {
@@ -334,8 +352,8 @@ impl AppService {
                         input,
                         hostname: String::new(),
                         records: Vec::new(),
-                        server_id: server.id.clone(),
-                        server_name: server.name.clone(),
+                        server_id: active_server.id.clone(),
+                        server_name: active_server.name.clone(),
                         error: Some(err),
                     }));
                 }
@@ -347,6 +365,7 @@ impl AppService {
             let next_idx = AtomicUsize::new(0);
             let results_lock = Mutex::new(results);
             let to_resolve_ref = &to_resolve;
+            let active_server_ref = &active_server;
 
             std::thread::scope(|scope| {
                 for _ in 0..worker_count {
@@ -356,7 +375,8 @@ impl AppService {
                             break;
                         }
                         let (slot, ref input, ref hostname) = to_resolve_ref[idx];
-                        let lookup = self.resolve_hostname(input, hostname.clone(), server);
+                        let lookup =
+                            self.resolve_hostname(input, hostname.clone(), active_server_ref);
                         results_lock.lock().unwrap()[slot] = Some(lookup);
                     });
                 }

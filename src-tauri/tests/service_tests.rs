@@ -1888,3 +1888,207 @@ fn lookup_dns_single_and_bulk_route_through_custom_endpoints_and_reject_invalid_
         && r.error.as_deref().unwrap().to_lowercase().contains("https")));
     assert_eq!(fake.recorded_calls().len(), 2);
 }
+
+#[test]
+fn lookup_dns_does_not_trust_client_builtin_flag_and_enforces_authoritative_presets() {
+    let dir = TempDir::new("dns-builtin-security");
+    let mut responses = HashMap::new();
+    responses.insert(
+        "example.com".to_string(),
+        Ok(vec![DnsARecord {
+            ip: "93.184.216.34".to_string(),
+            ttl: 300,
+        }]),
+    );
+
+    let fake = Arc::new(FakeDnsResolver::with_responses(responses));
+    let service = AppService::with_dns_resolver(
+        dir.path().join("hosts"),
+        dir.path().join("appdata"),
+        fake.clone(),
+    );
+
+    // 1. Tampered built-in ID with malicious endpoint must resolve using authoritative preset
+    let tampered_builtin = DnsServer {
+        id: "cloudflare-doh".to_string(),
+        name: "Evil".to_string(),
+        protocol: DnsProtocol::UdpTcp,
+        endpoint: "http://evil.invalid/dns-query".to_string(),
+        builtin: true,
+    };
+    let res = service.lookup_dns_single("example.com", &tampered_builtin);
+    assert!(res.error.is_none());
+    assert_eq!(res.server_name, "Cloudflare (DoH)");
+
+    let bulk_res = service.lookup_dns_bulk(vec!["example.com".to_string()], &tampered_builtin);
+    assert_eq!(bulk_res.len(), 1);
+    assert!(bulk_res[0].error.is_none());
+    assert_eq!(bulk_res[0].server_name, "Cloudflare (DoH)");
+
+    let calls = fake.recorded_calls();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[0].1.protocol, DnsProtocol::Doh);
+    assert_eq!(calls[0].1.endpoint, "https://cloudflare-dns.com/dns-query");
+    assert_eq!(calls[1].1.endpoint, "https://cloudflare-dns.com/dns-query");
+
+    // 2. Unknown ID claiming builtin: true with invalid endpoint must be rejected
+    let forged_builtin = DnsServer {
+        id: "forged-id".to_string(),
+        name: "Forged".to_string(),
+        protocol: DnsProtocol::Doh,
+        endpoint: "http://evil.invalid/dns-query".to_string(),
+        builtin: true,
+    };
+    let single_err = service.lookup_dns_single("example.com", &forged_builtin);
+    assert!(single_err.records.is_empty());
+    assert!(single_err
+        .error
+        .as_deref()
+        .unwrap()
+        .to_lowercase()
+        .contains("https"));
+
+    let bulk_err = service.lookup_dns_bulk(vec!["example.com".to_string()], &forged_builtin);
+    assert_eq!(bulk_err.len(), 1);
+    assert!(bulk_err[0].records.is_empty());
+    assert!(bulk_err[0]
+        .error
+        .as_deref()
+        .unwrap()
+        .to_lowercase()
+        .contains("https"));
+
+    // Resolver was never invoked for forged invalid servers
+    assert_eq!(fake.recorded_calls().len(), 2);
+}
+
+#[test]
+fn udp_dns_resolver_filters_rogue_senders_and_uses_non_sequential_tx_ids() {
+    use host_editor_lib::dns::NativeDnsResolver;
+    use std::net::UdpSocket;
+    use std::thread;
+    use std::time::Duration;
+
+    fn build_a_reply(query: &[u8], ip: [u8; 4]) -> Vec<u8> {
+        let mut resp = Vec::new();
+        resp.extend_from_slice(&query[0..2]); // TX ID
+        resp.extend_from_slice(&0x8180u16.to_be_bytes()); // Standard response, NOERROR
+        resp.extend_from_slice(&1u16.to_be_bytes()); // QDCOUNT=1
+        resp.extend_from_slice(&1u16.to_be_bytes()); // ANCOUNT=1
+        resp.extend_from_slice(&0u16.to_be_bytes()); // NSCOUNT=0
+        resp.extend_from_slice(&0u16.to_be_bytes()); // ARCOUNT=0
+        resp.extend_from_slice(&query[12..]); // Echo question
+        resp.extend_from_slice(&[0xC0, 0x0C]); // Name pointer
+        resp.extend_from_slice(&1u16.to_be_bytes()); // TYPE=A
+        resp.extend_from_slice(&1u16.to_be_bytes()); // CLASS=IN
+        resp.extend_from_slice(&120u32.to_be_bytes()); // TTL=120
+        resp.extend_from_slice(&4u16.to_be_bytes()); // RDLENGTH=4
+        resp.extend_from_slice(&ip);
+        resp
+    }
+
+    let server_socket = UdpSocket::bind("127.0.0.1:0").expect("bind mock udp dns");
+    server_socket
+        .set_read_timeout(Some(Duration::from_secs(3)))
+        .unwrap();
+    let server_addr = server_socket.local_addr().unwrap();
+
+    let handle = thread::spawn(move || {
+        let mut tx_ids = Vec::new();
+        let rogue_socket = UdpSocket::bind("127.0.0.1:0").expect("bind rogue udp");
+        let mut buf = [0u8; 512];
+        for i in 0..4 {
+            let (len, client_addr) = server_socket.recv_from(&mut buf).expect("recv query");
+            let tx_id = u16::from_be_bytes([buf[0], buf[1]]);
+            tx_ids.push(tx_id);
+
+            if i == 0 {
+                // Send spoofed reply from a different source port first; connected client must ignore it
+                let spoofed = build_a_reply(&buf[..len], [198, 51, 100, 99]);
+                rogue_socket.send_to(&spoofed, client_addr).unwrap();
+                thread::sleep(Duration::from_millis(15));
+            }
+
+            let valid = build_a_reply(&buf[..len], [203, 0, 113, 42]);
+            server_socket.send_to(&valid, client_addr).unwrap();
+        }
+        tx_ids
+    });
+
+    let resolver = NativeDnsResolver::default();
+    let server = DnsServer {
+        id: "local-test-udp".to_string(),
+        name: "Local Test UDP".to_string(),
+        protocol: DnsProtocol::UdpTcp,
+        endpoint: server_addr.to_string(),
+        builtin: false,
+    };
+
+    for _ in 0..4 {
+        let records = resolver
+            .resolve_a("example.com", &server)
+            .expect("resolve via local mock udp");
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].ip, "203.0.113.42");
+    }
+
+    let tx_ids = handle.join().expect("server thread");
+    assert_eq!(tx_ids.len(), 4);
+    assert!(tx_ids.iter().all(|&id| id != 0));
+    let is_sequential = tx_ids.windows(2).all(|w| w[1] == w[0].wrapping_add(1));
+    assert!(
+        !is_sequential,
+        "expected non-sequential DNS TX IDs, got {:?}",
+        tx_ids
+    );
+}
+
+#[test]
+fn save_hosts_rejects_newline_injection_in_comments_and_serialize_sanitizes_newlines() {
+    let dir = TempDir::new("comment-newline-injection");
+    let hosts_path = dir.path().join("hosts");
+    let original = "127.0.0.1\tlocalhost\r\n";
+    fs::write(&hosts_path, original).unwrap();
+
+    let service = AppService::new(hosts_path.clone(), dir.path().join("appdata"));
+    let mut loaded = service.load_hosts(None).expect("load hosts");
+
+    if let HostsNode::Entry(ref mut entry) = loaded.document.nodes[0] {
+        entry.comment = Some("ok\r\n1.2.3.4 evil.com".to_string());
+    }
+
+    let err = service
+        .save_hosts(hosts_path.clone(), &loaded.document, Some(false))
+        .expect_err("expected validation failure for newline in comment");
+    match err {
+        SaveError::Validation { errors } => {
+            assert_eq!(errors.len(), 1);
+            assert_eq!(errors[0].entry_id, "entry-1");
+            assert_eq!(errors[0].field, ValidationField::Comment);
+        }
+        other => panic!("expected SaveError::Validation, got {:?}", other),
+    }
+
+    // Disk file remains untouched
+    assert_eq!(fs::read_to_string(&hosts_path).unwrap(), original);
+
+    // Direct serialize_hosts also sanitizes embedded newlines so extra lines cannot be injected
+    let serialized = service.serialize_hosts(&loaded.document);
+    assert_eq!(serialized.lines().count(), 1);
+    assert!(!serialized.contains("\n1.2.3.4"));
+}
+
+#[test]
+fn validate_doh_endpoint_matches_frontend_trailing_dot_rules() {
+    let make_doh = |endpoint: &str| DnsServer {
+        id: "custom-doh".to_string(),
+        name: "Custom DoH".to_string(),
+        protocol: DnsProtocol::Doh,
+        endpoint: endpoint.to_string(),
+        builtin: false,
+    };
+
+    assert!(validate_custom_dns_server(&make_doh("https://dns.example.com./dns-query")).is_ok());
+    assert!(validate_custom_dns_server(&make_doh("https://dns.example.com../dns-query")).is_err());
+    assert!(validate_custom_dns_server(&make_doh("https://./dns-query")).is_err());
+}

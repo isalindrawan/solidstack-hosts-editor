@@ -48,6 +48,7 @@ pub struct UpsertResult {
 pub enum ValidationField {
     Ip,
     Hostname,
+    Comment,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -217,6 +218,16 @@ pub fn validate_document(document: &HostsDocument) -> Vec<ValidationError> {
                     message: format!("Invalid hostname '{}'.", hostname),
                 });
             }
+
+            if let Some(comment) = entry.comment.as_deref() {
+                if comment.contains('\r') || comment.contains('\n') {
+                    errors.push(ValidationError {
+                        entry_id: entry.id.clone(),
+                        field: ValidationField::Comment,
+                        message: "Comment cannot contain line breaks.".to_string(),
+                    });
+                }
+            }
         }
     }
 
@@ -247,8 +258,15 @@ pub fn serialize_hosts(document: &HostsDocument) -> String {
                     .map(str::trim)
                     .filter(|c| !c.is_empty())
                 {
-                    out.push_str(" # ");
-                    out.push_str(comment);
+                    let sanitized: String = comment
+                        .chars()
+                        .map(|ch| if ch == '\r' || ch == '\n' { ' ' } else { ch })
+                        .collect();
+                    let sanitized = sanitized.trim();
+                    if !sanitized.is_empty() {
+                        out.push_str(" # ");
+                        out.push_str(sanitized);
+                    }
                 }
             }
         }

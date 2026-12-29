@@ -63,6 +63,7 @@ interface IpPickerState {
   hostname: string;
   serverName: string;
   records: DnsARecord[];
+  targetEntryId?: string;
 }
 
 interface FeedbackBanner {
@@ -70,7 +71,11 @@ interface FeedbackBanner {
   message: string;
 }
 
-type PendingUnsavedAction = "open" | "close";
+type PendingUnsavedAction = "open" | "close" | "restore";
+
+function getLookupMetaKey(id: string, ip: string, hostname: string): string {
+  return `${id}:${ip}:${hostname}`;
+}
 
 function isValidationSaveError(
   err: unknown,
@@ -165,6 +170,7 @@ function App() {
   const [loadingPreview, setLoadingPreview] = useState(false);
   const [restoringBackup, setRestoringBackup] = useState(false);
   const [restoreError, setRestoreError] = useState<string | null>(null);
+  const backupPreviewReqIdRef = useRef(0);
 
   const [builtinDnsServers, setBuiltinDnsServers] =
     useState<DnsServer[]>(BUILTIN_DNS_PRESETS);
@@ -471,7 +477,14 @@ function App() {
   }, [history, syncRawToDocument, syncingView, viewMode]);
 
   const handleUndo = useCallback(() => {
-    if (!history || history.past.length === 0) return;
+    if (!history) return;
+    if (viewMode === "raw" && hasRawEdits) {
+      setRawText(rawBaselineText);
+      setRawSyntaxErrors([]);
+      setSaveError(null);
+      return;
+    }
+    if (history.past.length === 0) return;
     const previous = history.past[history.past.length - 1];
     setEditDraft(null);
     setDedupNotice(null);
@@ -486,7 +499,7 @@ function App() {
     if (viewMode === "raw") {
       void syncRawFromDocument(previous);
     }
-  }, [history, syncRawFromDocument, viewMode]);
+  }, [hasRawEdits, history, rawBaselineText, syncRawFromDocument, viewMode]);
 
   const handleRedo = useCallback(() => {
     if (!history || history.future.length === 0) return;
@@ -530,7 +543,9 @@ function App() {
         });
         setSavedDocument(docToSave);
         if (viewMode === "raw") {
-          setRawBaselineText(rawText);
+          const normalizedSaved = normalizeLineEndings(saved.rawText);
+          setRawText(normalizedSaved);
+          setRawBaselineText(normalizedSaved);
         }
         if (saved.flushResult) {
           setStatusNotice({
@@ -550,7 +565,7 @@ function App() {
         setSaving(false);
       }
     },
-    [autoFlushDns, history, rawText, saving, syncRawToDocument, viewMode],
+    [autoFlushDns, history, saving, syncRawToDocument, viewMode],
   );
 
   const handleSaveClick = useCallback(() => {
@@ -596,6 +611,62 @@ function App() {
     }
   }, [fileMeta, history, performSave, saving]);
 
+  const loadBackupPreview = useCallback(async (backupId: string) => {
+    const reqId = ++backupPreviewReqIdRef.current;
+    setSelectedBackupId(backupId);
+    setLoadingPreview(true);
+    setRestoreError(null);
+    try {
+      const content = await invoke<BackupContent>("read_backup", { backupId });
+      if (backupPreviewReqIdRef.current !== reqId) return;
+      setBackupPreview(content);
+    } catch (err) {
+      if (backupPreviewReqIdRef.current !== reqId) return;
+      setBackupPreview(null);
+      setRestoreError(extractErrorMessage(err));
+    } finally {
+      if (backupPreviewReqIdRef.current === reqId) {
+        setLoadingPreview(false);
+      }
+    }
+  }, []);
+
+  const performOpenRestore = useCallback(async () => {
+    backupPreviewReqIdRef.current += 1;
+    setIsRestoreOpen(true);
+    setLoadingBackups(true);
+    setRestoreError(null);
+    setBackupPreview(null);
+    setSelectedBackupId(null);
+    try {
+      const list = await invoke<BackupEntry[]>("list_backups");
+      setBackups(list);
+      setLoadingBackups(false);
+      if (list.length > 0) {
+        void loadBackupPreview(list[0].id);
+      }
+    } catch (err) {
+      setBackups([]);
+      setRestoreError(extractErrorMessage(err));
+      setLoadingBackups(false);
+    }
+  }, [loadBackupPreview]);
+
+  const handleOpenRestore = useCallback(() => {
+    if (isDirty) {
+      setPendingUnsavedAction("restore");
+      return;
+    }
+    void performOpenRestore();
+  }, [isDirty, performOpenRestore]);
+
+  function handleCloseRestore() {
+    if (restoringBackup) return;
+    backupPreviewReqIdRef.current += 1;
+    setIsRestoreOpen(false);
+    setRestoreError(null);
+  }
+
   const handleUnsavedCancel = useCallback(() => {
     setPendingUnsavedAction(null);
   }, []);
@@ -605,6 +676,8 @@ function App() {
     setPendingUnsavedAction(null);
     if (action === "open") {
       await performOpenDialog();
+    } else if (action === "restore") {
+      await performOpenRestore();
     } else if (action === "close") {
       try {
         await getCurrentWindow().destroy();
@@ -612,7 +685,7 @@ function App() {
         // Ignore if window API is unavailable.
       }
     }
-  }, [pendingUnsavedAction, performOpenDialog]);
+  }, [pendingUnsavedAction, performOpenDialog, performOpenRestore]);
 
   const handleUnsavedSave = useCallback(async () => {
     const action = pendingUnsavedAction;
@@ -626,6 +699,8 @@ function App() {
 
     if (action === "open") {
       await performOpenDialog();
+    } else if (action === "restore") {
+      await performOpenRestore();
     } else if (action === "close") {
       try {
         await getCurrentWindow().destroy();
@@ -633,7 +708,13 @@ function App() {
         // Ignore if window API is unavailable.
       }
     }
-  }, [fileMeta, pendingUnsavedAction, performOpenDialog, performSave]);
+  }, [
+    fileMeta,
+    pendingUnsavedAction,
+    performOpenDialog,
+    performOpenRestore,
+    performSave,
+  ]);
 
   useEffect(() => {
     function onKeyDown(e: globalThis.KeyboardEvent) {
@@ -787,47 +868,6 @@ function App() {
     }
   }
 
-  async function loadBackupPreview(backupId: string) {
-    setSelectedBackupId(backupId);
-    setLoadingPreview(true);
-    setRestoreError(null);
-    try {
-      const content = await invoke<BackupContent>("read_backup", { backupId });
-      setBackupPreview(content);
-    } catch (err) {
-      setBackupPreview(null);
-      setRestoreError(extractErrorMessage(err));
-    } finally {
-      setLoadingPreview(false);
-    }
-  }
-
-  async function handleOpenRestore() {
-    setIsRestoreOpen(true);
-    setLoadingBackups(true);
-    setRestoreError(null);
-    setBackupPreview(null);
-    setSelectedBackupId(null);
-    try {
-      const list = await invoke<BackupEntry[]>("list_backups");
-      setBackups(list);
-      if (list.length > 0) {
-        await loadBackupPreview(list[0].id);
-      }
-    } catch (err) {
-      setBackups([]);
-      setRestoreError(extractErrorMessage(err));
-    } finally {
-      setLoadingBackups(false);
-    }
-  }
-
-  function handleCloseRestore() {
-    if (restoringBackup) return;
-    setIsRestoreOpen(false);
-    setRestoreError(null);
-  }
-
   async function handleConfirmRestore() {
     if (!selectedBackupId || restoringBackup) return;
     setRestoringBackup(true);
@@ -872,7 +912,11 @@ function App() {
       commitDocument(result.document);
       setLookupMetaByEntryId((prev) => ({
         ...prev,
-        [result.entry.id]: {
+        [getLookupMetaKey(
+          result.entry.id,
+          result.entry.ip,
+          result.entry.hostname,
+        )]: {
           ttl: record.ttl,
           serverName,
           resolvedAt: new Date().toISOString(),
@@ -896,6 +940,38 @@ function App() {
       });
       return false;
     }
+  }
+
+  function applyRelookupIp(
+    entryId: string,
+    record: DnsARecord,
+    serverName: string,
+  ): boolean {
+    if (!history) return false;
+    const targetNode = history.present.nodes.find(
+      (node): node is HostEntry => node.kind === "entry" && node.id === entryId,
+    );
+    if (!targetNode) return false;
+
+    const nextNodes = history.present.nodes.map((node) =>
+      node.kind === "entry" && node.id === entryId
+        ? { ...node, ip: record.ip }
+        : node,
+    );
+    commitDocument({ nodes: nextNodes });
+    setLookupMetaByEntryId((prev) => ({
+      ...prev,
+      [getLookupMetaKey(targetNode.id, record.ip, targetNode.hostname)]: {
+        ttl: record.ttl,
+        serverName,
+        resolvedAt: new Date().toISOString(),
+      },
+    }));
+    setFeedbackBanner({
+      kind: "success",
+      message: `Updated ${targetNode.hostname} → ${record.ip} (TTL ${record.ttl}s via ${serverName})`,
+    });
+    return true;
   }
 
   function handleOpenUrlModal() {
@@ -935,7 +1011,13 @@ function App() {
         } else {
           updated += 1;
         }
-        newMeta[result.entry.id] = {
+        newMeta[
+          getLookupMetaKey(
+            result.entry.id,
+            result.entry.ip,
+            result.entry.hostname,
+          )
+        ] = {
           ttl: item.record.ttl,
           serverName: item.serverName,
           resolvedAt,
@@ -951,10 +1033,12 @@ function App() {
         message: `Applied ${total} ${total === 1 ? "entry" : "entries"} (${added} added, ${updated} updated).`,
       });
     } catch (err) {
+      const message = extractErrorMessage(err);
       setFeedbackBanner({
         kind: "error",
-        message: extractErrorMessage(err),
+        message,
       });
+      throw new Error(message);
     } finally {
       setBulkApplying(false);
     }
@@ -1011,9 +1095,13 @@ function App() {
 
   async function handlePickIp(record: DnsARecord) {
     if (!ipPicker) return;
-    const { hostname, serverName } = ipPicker;
+    const { hostname, serverName, targetEntryId } = ipPicker;
     setIpPicker(null);
-    await applyResolvedIp(hostname, record, serverName);
+    if (targetEntryId) {
+      applyRelookupIp(targetEntryId, record, serverName);
+    } else {
+      await applyResolvedIp(hostname, record, serverName);
+    }
   }
 
   async function handleRelookupRow(entry: HostEntry) {
@@ -1035,16 +1123,13 @@ function App() {
       }
 
       if (result.records.length === 1) {
-        await applyResolvedIp(
-          result.hostname,
-          result.records[0],
-          result.serverName,
-        );
+        applyRelookupIp(entry.id, result.records[0], result.serverName);
       } else {
         setIpPicker({
           hostname: result.hostname,
           serverName: result.serverName,
           records: result.records,
+          targetEntryId: entry.id,
         });
       }
     } catch (err) {
@@ -1294,7 +1379,7 @@ function App() {
     return map;
   }, [validationErrors]);
 
-  const canUndo = Boolean(history && history.past.length > 0);
+  const canUndo = Boolean(history && (history.past.length > 0 || hasRawEdits));
   const canRedo = Boolean(history && history.future.length > 0);
 
   return (
@@ -1757,6 +1842,13 @@ function App() {
                       const hostnameError = rowErrors.find(
                         (e) => e.field === "hostname",
                       );
+                      const commentError = rowErrors.find(
+                        (e) => e.field === "comment",
+                      );
+                      const lookupMeta =
+                        lookupMetaByEntryId[
+                          getLookupMetaKey(entry.id, entry.ip, entry.hostname)
+                        ];
                       const rowClass = [
                         entry.enabled ? "row-active" : "row-disabled",
                         isSelected ? "row-selected" : "",
@@ -1873,10 +1965,9 @@ function App() {
                         <>
                           <td className="col-ip mono">
                             <div>{entry.ip}</div>
-                            {lookupMetaByEntryId[entry.id] && (
+                            {lookupMeta && (
                               <div className="lookup-meta">
-                                TTL {lookupMetaByEntryId[entry.id].ttl}s ·{" "}
-                                {lookupMetaByEntryId[entry.id].serverName}
+                                TTL {lookupMeta.ttl}s · {lookupMeta.serverName}
                               </div>
                             )}
                             {ipError && (
@@ -1911,6 +2002,11 @@ function App() {
                               entry.comment
                             ) : (
                               <span className="muted-dash">—</span>
+                            )}
+                            {commentError && (
+                              <div className="cell-error">
+                                {commentError.message}
+                              </div>
                             )}
                           </td>
                           <td className="col-actions">
@@ -2452,6 +2548,7 @@ function App() {
           builtinServers={builtinDnsServers}
           customServers={customDnsServers}
           selectedServerId={selectedDnsServer.id}
+          onSelectServer={(id) => void handleDnsServerChange(id)}
           onSaveCustomServers={handleSaveCustomDnsServers}
           onClose={() => setIsDnsManagerOpen(false)}
         />
@@ -2476,7 +2573,9 @@ function App() {
             <p className="modal-description">
               {pendingUnsavedAction === "close"
                 ? "You have unsaved changes. Save them before closing?"
-                : "You have unsaved changes. Save them before opening another file?"}
+                : pendingUnsavedAction === "restore"
+                  ? "You have unsaved changes. Save them before restoring a backup?"
+                  : "You have unsaved changes. Save them before opening another file?"}
             </p>
             <div className="modal-actions">
               <button

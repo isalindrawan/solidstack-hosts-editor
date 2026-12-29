@@ -5,6 +5,7 @@ interface DnsServersDialogProps {
   builtinServers: DnsServer[];
   customServers: DnsServer[];
   selectedServerId: string;
+  onSelectServer: (serverId: string) => void;
   onSaveCustomServers: (nextCustomServers: DnsServer[]) => Promise<string | null>;
   onClose: () => void;
 }
@@ -160,6 +161,7 @@ export function DnsServersDialog({
   builtinServers,
   customServers,
   selectedServerId,
+  onSelectServer,
   onSaveCustomServers,
   onClose,
 }: DnsServersDialogProps) {
@@ -367,6 +369,17 @@ export function DnsServersDialog({
                       </span>
                     </div>
                     <div className="row-actions">
+                      {server.id !== selectedServerId && (
+                        <button
+                          type="button"
+                          className="btn btn-sm"
+                          aria-label={`Select ${server.name}`}
+                          onClick={() => onSelectServer(server.id)}
+                          disabled={saving}
+                        >
+                          Select
+                        </button>
+                      )}
                       <button
                         type="button"
                         className="btn btn-sm"
@@ -412,6 +425,19 @@ export function DnsServersDialog({
                       {server.endpoint}
                     </span>
                   </div>
+                  {server.id !== selectedServerId && (
+                    <div className="row-actions">
+                      <button
+                        type="button"
+                        className="btn btn-sm"
+                        aria-label={`Select ${server.name}`}
+                        onClick={() => onSelectServer(server.id)}
+                        disabled={saving}
+                      >
+                        Select
+                      </button>
+                    </div>
+                  )}
                 </li>
               ))}
             </ul>

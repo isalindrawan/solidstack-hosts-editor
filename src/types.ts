@@ -163,7 +163,7 @@ export interface SavedHosts {
   flushResult?: DnsFlushResult | null;
 }
 
-export type ValidationField = "ip" | "hostname";
+export type ValidationField = "ip" | "hostname" | "comment";
 
 export interface ValidationError {
   entryId: string;
