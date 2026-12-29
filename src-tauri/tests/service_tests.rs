@@ -1448,3 +1448,166 @@ fn lookup_dns_single_dispatches_doh_and_udp_handles_single_multi_and_errors() {
     assert_eq!(calls[0].1.protocol, DnsProtocol::Doh);
     assert_eq!(calls[1].1.protocol, DnsProtocol::UdpTcp);
 }
+
+#[test]
+fn lookup_dns_bulk_ignores_blanks_deduplicates_preserving_order_and_handles_partial_failures() {
+    let dir = TempDir::new("dns-bulk");
+    let mut responses = HashMap::new();
+    responses.insert(
+        "alpha.example.com".to_string(),
+        Ok(vec![DnsARecord {
+            ip: "198.51.100.1".to_string(),
+            ttl: 300,
+        }]),
+    );
+    responses.insert(
+        "multi.example.com".to_string(),
+        Ok(vec![
+            DnsARecord {
+                ip: "198.51.100.10".to_string(),
+                ttl: 60,
+            },
+            DnsARecord {
+                ip: "198.51.100.20".to_string(),
+                ttl: 120,
+            },
+        ]),
+    );
+    responses.insert(
+        "fail.example.com".to_string(),
+        Err("DNS lookup timed out.".to_string()),
+    );
+
+    let fake = Arc::new(FakeDnsResolver::with_responses(responses));
+    let service = AppService::with_dns_resolver(
+        dir.path().join("hosts"),
+        dir.path().join("appdata"),
+        fake.clone(),
+    );
+
+    let server = service
+        .list_dns_presets()
+        .into_iter()
+        .find(|s| s.id == "cloudflare-doh")
+        .unwrap();
+
+    // All blank lines -> empty result
+    assert!(service
+        .lookup_dns_bulk(vec!["".to_string(), "   ".to_string()], &server)
+        .is_empty());
+
+    let inputs = vec![
+        "   ".to_string(),
+        "https://Alpha.Example.com/path?a=1".to_string(),
+        "http://".to_string(),
+        "multi.example.com:443".to_string(),
+        "alpha.example.com/duplicate".to_string(),
+        "".to_string(),
+        "fail.example.com".to_string(),
+        "MULTI.EXAMPLE.COM".to_string(),
+    ];
+
+    let results = service.lookup_dns_bulk(inputs, &server);
+    assert_eq!(results.len(), 4);
+
+    // Order preserved: alpha -> invalid -> multi -> fail
+    assert_eq!(results[0].hostname, "alpha.example.com");
+    assert!(results[0].error.is_none());
+    assert_eq!(results[0].records.len(), 1);
+    assert_eq!(results[0].records[0].ip, "198.51.100.1");
+
+    assert_eq!(results[1].input, "http://");
+    assert!(results[1].hostname.is_empty());
+    assert!(results[1].records.is_empty());
+    assert!(results[1].error.is_some());
+
+    assert_eq!(results[2].hostname, "multi.example.com");
+    assert!(results[2].error.is_none());
+    assert_eq!(results[2].records.len(), 2);
+    assert_eq!(results[2].records[0].ip, "198.51.100.10");
+    assert_eq!(results[2].records[1].ip, "198.51.100.20");
+
+    assert_eq!(results[3].hostname, "fail.example.com");
+    assert!(results[3].records.is_empty());
+    assert!(results[3].error.as_deref().unwrap().contains("timed out"));
+
+    // Each unique valid hostname was resolved exactly once
+    let mut resolved_hosts: Vec<String> = fake
+        .recorded_calls()
+        .into_iter()
+        .map(|(h, _)| h)
+        .collect();
+    resolved_hosts.sort();
+    assert_eq!(
+        resolved_hosts,
+        vec![
+            "alpha.example.com".to_string(),
+            "fail.example.com".to_string(),
+            "multi.example.com".to_string(),
+        ]
+    );
+}
+
+#[test]
+fn lookup_dns_bulk_resolves_concurrently_with_bounded_parallelism() {
+    struct CountingParallelResolver {
+        in_flight: AtomicUsize,
+        max_in_flight: AtomicUsize,
+    }
+
+    impl DnsResolver for CountingParallelResolver {
+        fn resolve_a(
+            &self,
+            hostname: &str,
+            _server: &DnsServer,
+        ) -> Result<Vec<DnsARecord>, String> {
+            let current = self.in_flight.fetch_add(1, Ordering::SeqCst) + 1;
+            self.max_in_flight.fetch_max(current, Ordering::SeqCst);
+            std::thread::sleep(std::time::Duration::from_millis(25));
+            self.in_flight.fetch_sub(1, Ordering::SeqCst);
+
+            let idx = hostname
+                .strip_prefix("host-")
+                .and_then(|s| s.strip_suffix(".example.com"))
+                .unwrap_or("0");
+            Ok(vec![DnsARecord {
+                ip: format!("10.0.0.{}", idx),
+                ttl: 60,
+            }])
+        }
+    }
+
+    let dir = TempDir::new("dns-bulk-parallel");
+    let resolver = Arc::new(CountingParallelResolver {
+        in_flight: AtomicUsize::new(0),
+        max_in_flight: AtomicUsize::new(0),
+    });
+    let service = AppService::with_dns_resolver(
+        dir.path().join("hosts"),
+        dir.path().join("appdata"),
+        resolver.clone(),
+    );
+    let server = service.list_dns_presets().into_iter().next().unwrap();
+
+    let inputs: Vec<String> = (1..=12).map(|i| format!("host-{i}.example.com")).collect();
+    let results = service.lookup_dns_bulk(inputs, &server);
+
+    assert_eq!(results.len(), 12);
+    for (idx, res) in results.iter().enumerate() {
+        let num = idx + 1;
+        assert_eq!(res.hostname, format!("host-{num}.example.com"));
+        assert_eq!(res.records[0].ip, format!("10.0.0.{num}"));
+    }
+
+    let max_seen = resolver.max_in_flight.load(Ordering::SeqCst);
+    assert!(
+        max_seen > 1,
+        "expected concurrent execution, max_in_flight was {}",
+        max_seen
+    );
+    assert!(
+        max_seen <= 8,
+        "expected bounded concurrency <= 8, max_in_flight was {}",
+        max_seen
+    );
+}

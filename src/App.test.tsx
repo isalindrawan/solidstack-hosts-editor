@@ -1989,3 +1989,257 @@ describe("App (Ticket 08: DNS Lookup Presets, Single Add from URL & Row Re-looku
     });
   });
 });
+
+describe("App (Ticket 10: Bulk Add from URL, Parallel Lookup & Batch Review)", () => {
+  beforeEach(() => {
+    mockMatchMedia(false);
+    delete document.documentElement.dataset.theme;
+  });
+
+  afterEach(() => {
+    clearMocks();
+  });
+
+  it("supports Bulk Add from URL with multi-line input, multi-IP dropdown, single-transaction Apply All, metadata, and Undo/Redo", async () => {
+    const bulkCalls: Array<{ inputs: string[]; server: { id: string; name: string } }> = [];
+
+    mockIPC((cmd, args) => {
+      if (cmd === "load_hosts") {
+        return makeInitialHosts();
+      }
+      if (cmd === "load_settings") {
+        return { theme: "system", selectedDnsServerId: "cloudflare-doh" };
+      }
+      if (cmd === "lookup_dns_bulk") {
+        const payload = args as { inputs: string[]; server: { id: string; name: string } };
+        bulkCalls.push(payload);
+        return [
+          {
+            input: "https://alpha.example.com/path",
+            hostname: "alpha.example.com",
+            records: [{ ip: "93.184.216.34", ttl: 300 }],
+            serverId: payload.server.id,
+            serverName: payload.server.name,
+            error: null,
+          },
+          {
+            input: "staging.local",
+            hostname: "staging.local",
+            records: [{ ip: "10.0.0.99", ttl: 180 }],
+            serverId: payload.server.id,
+            serverName: payload.server.name,
+            error: null,
+          },
+          {
+            input: "multi.example.com",
+            hostname: "multi.example.com",
+            records: [
+              { ip: "198.51.100.10", ttl: 60 },
+              { ip: "198.51.100.20", ttl: 120 },
+            ],
+            serverId: payload.server.id,
+            serverName: payload.server.name,
+            error: null,
+          },
+        ];
+      }
+      if (cmd === "upsert_host_entry") {
+        const payload = args as {
+          document: HostsDocument;
+          ip: string;
+          hostname: string;
+          comment: string | null;
+        };
+        return mockUpsertInMemory(
+          payload.document,
+          payload.ip,
+          payload.hostname,
+          payload.comment,
+        );
+      }
+      return null;
+    });
+
+    render(<App />);
+    expect(await screen.findByText("localhost")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: /add from url/i }));
+    const dialog = screen.getByRole("dialog", { name: /add from url/i });
+
+    // Switch to Bulk mode
+    fireEvent.click(within(dialog).getByRole("button", { name: /^bulk$/i }));
+
+    const textarea = within(dialog).getByLabelText(/urls or domains/i);
+    fireEvent.change(textarea, {
+      target: {
+        value: "https://alpha.example.com/path\n\nstaging.local\nmulti.example.com",
+      },
+    });
+
+    fireEvent.click(within(dialog).getByRole("button", { name: /lookup all/i }));
+
+    // Batch review displays single-IP ready rows and multi-IP inline select defaulting to first IP
+    expect(await within(dialog).findByText("alpha.example.com")).toBeInTheDocument();
+    expect(within(dialog).getByText("93.184.216.34")).toBeInTheDocument();
+    expect(within(dialog).getByText(/300s/i)).toBeInTheDocument();
+
+    const multiIpSelect = within(dialog).getByLabelText(/select ip for multi\.example\.com/i);
+    expect(multiIpSelect).toHaveValue("198.51.100.10");
+
+    // Switch multi-IP selection to second IP
+    fireEvent.change(multiIpSelect, { target: { value: "198.51.100.20" } });
+    expect(multiIpSelect).toHaveValue("198.51.100.20");
+
+    expect(bulkCalls).toHaveLength(1);
+    expect(bulkCalls[0].inputs).toEqual([
+      "https://alpha.example.com/path",
+      "",
+      "staging.local",
+      "multi.example.com",
+    ]);
+
+    // Apply All upserts all ready entries as a single Undo/Redo transaction
+    fireEvent.click(within(dialog).getByRole("button", { name: /apply all/i }));
+
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog", { name: /add from url/i })).not.toBeInTheDocument();
+    });
+
+    expect(screen.getByText("alpha.example.com")).toBeInTheDocument();
+    expect(screen.getByText("93.184.216.34")).toBeInTheDocument();
+    expect(screen.getByText("multi.example.com")).toBeInTheDocument();
+    expect(screen.getByText("198.51.100.20")).toBeInTheDocument();
+    expect(screen.queryByText("198.51.100.10")).not.toBeInTheDocument();
+
+    const stagingRow = screen.getByText("staging.local").closest("tr")!;
+    expect(within(stagingRow).getByText("10.0.0.99")).toBeInTheDocument();
+    expect(within(stagingRow).getByText("Active")).toBeInTheDocument();
+    expect(within(stagingRow).getByText(/180s/i)).toBeInTheDocument();
+    expect(within(stagingRow).getByText(/cloudflare \(doh\)/i)).toBeInTheDocument();
+
+    expect(screen.getByText(/applied 3 entries \(2 added, 1 updated\)/i)).toBeInTheDocument();
+
+    // Single Undo reverts all 3 bulk changes at once
+    fireEvent.click(screen.getByRole("button", { name: /^undo$/i }));
+    expect(screen.queryByText("alpha.example.com")).not.toBeInTheDocument();
+    expect(screen.queryByText("multi.example.com")).not.toBeInTheDocument();
+    const revertedStaging = screen.getByText("staging.local").closest("tr")!;
+    expect(within(revertedStaging).getByText("10.0.0.2")).toBeInTheDocument();
+    expect(within(revertedStaging).getByText("Disabled")).toBeInTheDocument();
+
+    // Single Redo restores all 3 bulk changes at once
+    fireEvent.click(screen.getByRole("button", { name: /^redo$/i }));
+    expect(screen.getByText("alpha.example.com")).toBeInTheDocument();
+    expect(screen.getByText("multi.example.com")).toBeInTheDocument();
+    expect(screen.getByText("10.0.0.99")).toBeInTheDocument();
+  });
+
+  it("handles failed bulk lookups with per-row Retry and Skip controls", async () => {
+    const singleRetryCalls: string[] = [];
+
+    mockIPC((cmd, args) => {
+      if (cmd === "load_hosts") {
+        return makeInitialHosts();
+      }
+      if (cmd === "load_settings") {
+        return { theme: "system", selectedDnsServerId: "cloudflare-doh" };
+      }
+      if (cmd === "lookup_dns_bulk") {
+        const payload = args as { server: { id: string; name: string } };
+        return [
+          {
+            input: "good.example.com",
+            hostname: "good.example.com",
+            records: [{ ip: "203.0.113.5", ttl: 120 }],
+            serverId: payload.server.id,
+            serverName: payload.server.name,
+            error: null,
+          },
+          {
+            input: "flaky.example.com",
+            hostname: "flaky.example.com",
+            records: [],
+            serverId: payload.server.id,
+            serverName: payload.server.name,
+            error: "DNS lookup timed out.",
+          },
+          {
+            input: "missing.invalid",
+            hostname: "missing.invalid",
+            records: [],
+            serverId: payload.server.id,
+            serverName: payload.server.name,
+            error: "Domain not found (NXDOMAIN).",
+          },
+        ];
+      }
+      if (cmd === "lookup_dns_single") {
+        const payload = args as { input: string; server: { id: string; name: string } };
+        singleRetryCalls.push(payload.input);
+        return {
+          input: payload.input,
+          hostname: "flaky.example.com",
+          records: [{ ip: "203.0.113.9", ttl: 60 }],
+          serverId: payload.server.id,
+          serverName: payload.server.name,
+          error: null,
+        };
+      }
+      if (cmd === "upsert_host_entry") {
+        const payload = args as {
+          document: HostsDocument;
+          ip: string;
+          hostname: string;
+          comment: string | null;
+        };
+        return mockUpsertInMemory(
+          payload.document,
+          payload.ip,
+          payload.hostname,
+          payload.comment,
+        );
+      }
+      return null;
+    });
+
+    render(<App />);
+    expect(await screen.findByText("localhost")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: /add from url/i }));
+    const dialog = screen.getByRole("dialog", { name: /add from url/i });
+    fireEvent.click(within(dialog).getByRole("button", { name: /^bulk$/i }));
+
+    fireEvent.change(within(dialog).getByLabelText(/urls or domains/i), {
+      target: {
+        value: "good.example.com\nflaky.example.com\nmissing.invalid",
+      },
+    });
+    fireEvent.click(within(dialog).getByRole("button", { name: /lookup all/i }));
+
+    expect(await within(dialog).findByText(/dns lookup timed out/i)).toBeInTheDocument();
+    expect(within(dialog).getByText(/nxdomain/i)).toBeInTheDocument();
+
+    // Skip missing.invalid
+    fireEvent.click(within(dialog).getByRole("button", { name: /skip missing\.invalid/i }));
+    expect(within(dialog).getByText("Skipped")).toBeInTheDocument();
+
+    // Retry flaky.example.com -> succeeds and becomes Ready
+    fireEvent.click(within(dialog).getByRole("button", { name: /retry flaky\.example\.com/i }));
+    expect(await within(dialog).findByText("203.0.113.9")).toBeInTheDocument();
+    expect(singleRetryCalls).toEqual(["flaky.example.com"]);
+
+    // Apply All adds good.example.com and flaky.example.com, skipping missing.invalid
+    fireEvent.click(within(dialog).getByRole("button", { name: /apply all/i }));
+
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog", { name: /add from url/i })).not.toBeInTheDocument();
+    });
+
+    expect(screen.getByText("good.example.com")).toBeInTheDocument();
+    expect(screen.getByText("203.0.113.5")).toBeInTheDocument();
+    expect(screen.getByText("flaky.example.com")).toBeInTheDocument();
+    expect(screen.getByText("203.0.113.9")).toBeInTheDocument();
+    expect(screen.queryByText("missing.invalid")).not.toBeInTheDocument();
+    expect(screen.getByText(/applied 2 entries \(2 added, 0 updated\)/i)).toBeInTheDocument();
+  });
+});

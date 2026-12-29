@@ -10,12 +10,14 @@ use crate::hosts::{
 };
 use crate::settings::AppSettings;
 use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
 use std::fs::{self, File};
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 
+const MAX_BULK_DNS_CONCURRENCY: usize = 8;
 static TEMP_FILE_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -276,6 +278,72 @@ impl AppService {
             }
         };
 
+        self.resolve_hostname(input, hostname, server)
+    }
+
+    pub fn lookup_dns_bulk(&self, inputs: Vec<String>, server: &DnsServer) -> Vec<DnsLookupResult> {
+        let mut results: Vec<Option<DnsLookupResult>> = Vec::new();
+        let mut to_resolve: Vec<(usize, String, String)> = Vec::new();
+        let mut seen_hostnames: HashSet<String> = HashSet::new();
+
+        for input in inputs {
+            if input.trim().is_empty() {
+                continue;
+            }
+            match extract_hostname_from_input(&input) {
+                Ok(hostname) => {
+                    if !seen_hostnames.insert(hostname.clone()) {
+                        continue;
+                    }
+                    let slot = results.len();
+                    results.push(None);
+                    to_resolve.push((slot, input, hostname));
+                }
+                Err(err) => {
+                    results.push(Some(DnsLookupResult {
+                        input,
+                        hostname: String::new(),
+                        records: Vec::new(),
+                        server_id: server.id.clone(),
+                        server_name: server.name.clone(),
+                        error: Some(err),
+                    }));
+                }
+            }
+        }
+
+        if !to_resolve.is_empty() {
+            let worker_count = to_resolve.len().min(MAX_BULK_DNS_CONCURRENCY);
+            let next_idx = AtomicUsize::new(0);
+            let results_lock = Mutex::new(results);
+            let to_resolve_ref = &to_resolve;
+
+            std::thread::scope(|scope| {
+                for _ in 0..worker_count {
+                    scope.spawn(|| loop {
+                        let idx = next_idx.fetch_add(1, Ordering::Relaxed);
+                        if idx >= to_resolve_ref.len() {
+                            break;
+                        }
+                        let (slot, ref input, ref hostname) = to_resolve_ref[idx];
+                        let lookup = self.resolve_hostname(input, hostname.clone(), server);
+                        results_lock.lock().unwrap()[slot] = Some(lookup);
+                    });
+                }
+            });
+
+            results = results_lock.into_inner().unwrap();
+        }
+
+        results.into_iter().flatten().collect()
+    }
+
+    fn resolve_hostname(
+        &self,
+        input: &str,
+        hostname: String,
+        server: &DnsServer,
+    ) -> DnsLookupResult {
         match self.dns_resolver.resolve_a(&hostname, server) {
             Ok(records) if records.is_empty() => DnsLookupResult {
                 input: input.to_string(),
