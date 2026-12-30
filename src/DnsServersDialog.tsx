@@ -1,4 +1,18 @@
 import { useState, type FormEvent } from "react";
+import { Alert, AlertDescription } from "@/components/ui/alert";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { Select } from "@/components/ui/select";
 import type { DnsProtocol, DnsServer } from "./types";
 
 interface DnsServersDialogProps {
@@ -6,7 +20,9 @@ interface DnsServersDialogProps {
   customServers: DnsServer[];
   selectedServerId: string;
   onSelectServer: (serverId: string) => void;
-  onSaveCustomServers: (nextCustomServers: DnsServer[]) => Promise<string | null>;
+  onSaveCustomServers: (
+    nextCustomServers: DnsServer[],
+  ) => Promise<string | null>;
   onClose: () => void;
 }
 
@@ -113,7 +129,6 @@ export function validateCustomDnsServerInput(
     return null;
   }
 
-  // UDP/TCP: IPv4, IPv4:port, IPv6, [IPv6], or [IPv6]:port
   if (trimmed.startsWith("[")) {
     const closeIdx = trimmed.indexOf("]");
     if (closeIdx === -1) {
@@ -124,7 +139,10 @@ export function validateCustomDnsServerInput(
       return "UDP/TCP endpoint must be a valid IPv4 or IPv6 address with optional :port.";
     }
     const remainder = trimmed.slice(closeIdx + 1);
-    if (remainder && (!remainder.startsWith(":") || !isValidPort(remainder.slice(1)))) {
+    if (
+      remainder &&
+      (!remainder.startsWith(":") || !isValidPort(remainder.slice(1)))
+    ) {
       return "Port must be between 1 and 65535.";
     }
     return null;
@@ -192,7 +210,11 @@ export function DnsServersDialog({
     e.preventDefault();
     if (saving) return;
 
-    const validationError = validateCustomDnsServerInput(name, protocol, endpoint);
+    const validationError = validateCustomDnsServerInput(
+      name,
+      protocol,
+      endpoint,
+    );
     if (validationError) {
       setFormError(validationError);
       return;
@@ -255,27 +277,24 @@ export function DnsServersDialog({
   }
 
   return (
-    <div
-      className="modal-backdrop"
-      onKeyDown={(e) => {
-        if (e.key === "Escape" && !saving) onClose();
-      }}
-    >
-      <div
-        className="modal-dialog modal-dialog-wide"
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="dns-servers-title"
-      >
-        <h2 id="dns-servers-title" className="modal-title">
-          Manage DNS Servers
-        </h2>
+    <Dialog open onOpenChange={(open) => !open && !saving && onClose()}>
+      <DialogContent className="max-w-3xl">
+        <DialogHeader>
+          <DialogTitle>Manage DNS Servers</DialogTitle>
+          <DialogDescription>
+            Configure custom DoH or UDP/TCP DNS resolvers and pick the active
+            server.
+          </DialogDescription>
+        </DialogHeader>
 
-        <form onSubmit={(e) => void handleSubmit(e)} className="modal-form dns-form">
-          <div className="dns-form-grid">
-            <div className="form-field">
-              <label htmlFor="custom-dns-name">Server Name</label>
-              <input
+        <form
+          onSubmit={(e) => void handleSubmit(e)}
+          className="space-y-3 rounded-md border bg-muted/20 p-3"
+        >
+          <div className="grid gap-3 sm:grid-cols-2">
+            <div className="space-y-1.5">
+              <Label htmlFor="custom-dns-name">Server Name</Label>
+              <Input
                 id="custom-dns-name"
                 type="text"
                 placeholder="e.g. NextDNS Personal"
@@ -285,9 +304,9 @@ export function DnsServersDialog({
               />
             </div>
 
-            <div className="form-field">
-              <label htmlFor="custom-dns-protocol">Protocol</label>
-              <select
+            <div className="space-y-1.5">
+              <Label htmlFor="custom-dns-protocol">Protocol</Label>
+              <Select
                 id="custom-dns-protocol"
                 value={protocol}
                 onChange={(e) => setProtocol(e.target.value as DnsProtocol)}
@@ -295,16 +314,16 @@ export function DnsServersDialog({
               >
                 <option value="doh">DNS-over-HTTPS (DoH)</option>
                 <option value="udp_tcp">Standard DNS (UDP/TCP)</option>
-              </select>
+              </Select>
             </div>
           </div>
 
-          <div className="form-field">
-            <label htmlFor="custom-dns-endpoint">Endpoint</label>
-            <input
+          <div className="space-y-1.5">
+            <Label htmlFor="custom-dns-endpoint">Endpoint</Label>
+            <Input
               id="custom-dns-endpoint"
               type="text"
-              className="mono"
+              className="font-mono"
               placeholder={
                 protocol === "doh"
                   ? "https://dns.example.com/dns-query"
@@ -317,87 +336,92 @@ export function DnsServersDialog({
           </div>
 
           {formError && (
-            <div className="form-error" role="alert">
-              {formError}
-            </div>
+            <Alert variant="destructive" role="alert">
+              <AlertDescription>{formError}</AlertDescription>
+            </Alert>
           )}
 
-          <div className="dns-form-actions">
+          <div className="flex justify-end gap-2">
             {editingId && (
-              <button
+              <Button
                 type="button"
-                className="btn btn-sm"
+                size="sm"
+                variant="outline"
                 onClick={resetForm}
                 disabled={saving}
               >
                 Cancel Edit
-              </button>
+              </Button>
             )}
-            <button
-              type="submit"
-              className="btn btn-primary btn-sm"
-              disabled={saving}
-            >
+            <Button type="submit" size="sm" disabled={saving}>
               {editingId ? "Save Changes" : "Add Server"}
-            </button>
+            </Button>
           </div>
         </form>
 
-        <div className="dns-server-sections">
-          <section className="dns-server-section">
-            <h3 className="dns-section-title">Custom DNS Servers</h3>
+        <div className="max-h-72 space-y-4 overflow-y-auto pr-1">
+          <section className="space-y-2">
+            <h3 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+              Custom DNS Servers
+            </h3>
             {customServers.length === 0 ? (
-              <p className="dns-empty-note">
+              <p className="text-xs text-muted-foreground">
                 No custom DNS servers configured yet.
               </p>
             ) : (
-              <ul className="dns-server-list">
+              <ul className="space-y-1.5">
                 {customServers.map((server) => (
-                  <li key={server.id} className="dns-server-item">
-                    <div className="dns-server-info">
-                      <div className="dns-server-header">
-                        <span className="dns-server-name">{server.name}</span>
-                        <span className="badge dns-badge-protocol">
+                  <li
+                    key={server.id}
+                    className="flex flex-wrap items-center justify-between gap-2 rounded-md border px-3 py-2 text-xs"
+                  >
+                    <div className="space-y-0.5">
+                      <div className="flex items-center gap-1.5">
+                        <span className="font-medium">{server.name}</span>
+                        <Badge variant="outline">
                           {server.protocol === "doh" ? "DoH" : "UDP/TCP"}
-                        </span>
+                        </Badge>
                         {server.id === selectedServerId && (
-                          <span className="badge badge-system">Selected</span>
+                          <Badge variant="secondary">Selected</Badge>
                         )}
                       </div>
-                      <span className="dns-server-endpoint mono">
+                      <div className="font-mono text-muted-foreground">
                         {server.endpoint}
-                      </span>
+                      </div>
                     </div>
-                    <div className="row-actions">
+                    <div className="flex items-center gap-1.5">
                       {server.id !== selectedServerId && (
-                        <button
+                        <Button
                           type="button"
-                          className="btn btn-sm"
+                          size="sm"
+                          variant="outline"
                           aria-label={`Select ${server.name}`}
                           onClick={() => onSelectServer(server.id)}
                           disabled={saving}
                         >
                           Select
-                        </button>
+                        </Button>
                       )}
-                      <button
+                      <Button
                         type="button"
-                        className="btn btn-sm"
+                        size="sm"
+                        variant="outline"
                         aria-label={`Edit ${server.name}`}
                         onClick={() => handleStartEdit(server)}
                         disabled={saving}
                       >
                         Edit
-                      </button>
-                      <button
+                      </Button>
+                      <Button
                         type="button"
-                        className="btn btn-sm btn-danger"
+                        size="sm"
+                        variant="destructive"
                         aria-label={`Delete ${server.name}`}
                         onClick={() => void handleDelete(server.id)}
                         disabled={saving}
                       >
                         Delete
-                      </button>
+                      </Button>
                     </div>
                   </li>
                 ))}
@@ -405,38 +429,42 @@ export function DnsServersDialog({
             )}
           </section>
 
-          <section className="dns-server-section">
-            <h3 className="dns-section-title">Built-in Presets (Read-only)</h3>
-            <ul className="dns-server-list">
+          <section className="space-y-2">
+            <h3 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+              Built-in Presets (Read-only)
+            </h3>
+            <ul className="space-y-1.5">
               {builtinServers.map((server) => (
-                <li key={server.id} className="dns-server-item">
-                  <div className="dns-server-info">
-                    <div className="dns-server-header">
-                      <span className="dns-server-name">{server.name}</span>
-                      <span className="badge dns-badge-protocol">
+                <li
+                  key={server.id}
+                  className="flex flex-wrap items-center justify-between gap-2 rounded-md border px-3 py-2 text-xs"
+                >
+                  <div className="space-y-0.5">
+                    <div className="flex items-center gap-1.5">
+                      <span className="font-medium">{server.name}</span>
+                      <Badge variant="outline">
                         {server.protocol === "doh" ? "DoH" : "UDP/TCP"}
-                      </span>
-                      <span className="badge dns-badge-builtin">Built-in</span>
+                      </Badge>
+                      <Badge variant="secondary">Built-in</Badge>
                       {server.id === selectedServerId && (
-                        <span className="badge badge-system">Selected</span>
+                        <Badge variant="default">Selected</Badge>
                       )}
                     </div>
-                    <span className="dns-server-endpoint mono">
+                    <div className="font-mono text-muted-foreground">
                       {server.endpoint}
-                    </span>
+                    </div>
                   </div>
                   {server.id !== selectedServerId && (
-                    <div className="row-actions">
-                      <button
-                        type="button"
-                        className="btn btn-sm"
-                        aria-label={`Select ${server.name}`}
-                        onClick={() => onSelectServer(server.id)}
-                        disabled={saving}
-                      >
-                        Select
-                      </button>
-                    </div>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      aria-label={`Select ${server.name}`}
+                      onClick={() => onSelectServer(server.id)}
+                      disabled={saving}
+                    >
+                      Select
+                    </Button>
                   )}
                 </li>
               ))}
@@ -444,17 +472,17 @@ export function DnsServersDialog({
           </section>
         </div>
 
-        <div className="modal-actions">
-          <button
+        <DialogFooter>
+          <Button
             type="button"
-            className="btn"
+            variant="outline"
             onClick={onClose}
             disabled={saving}
           >
             Close
-          </button>
-        </div>
-      </div>
-    </div>
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
   );
 }

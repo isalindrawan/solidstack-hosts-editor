@@ -1,5 +1,11 @@
 import { useMemo, useRef, useState, type FormEvent } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import { Alert, AlertDescription } from "@/components/ui/alert";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Label } from "@/components/ui/label";
+import { Select } from "@/components/ui/select";
+import { Textarea } from "@/components/ui/textarea";
 import type { DnsARecord, DnsLookupResult, DnsServer } from "./types";
 
 export interface BulkReadyEntry {
@@ -182,26 +188,30 @@ export function BulkUrlPanel({
   }
 
   return (
-    <div className="bulk-url-panel">
-      <form onSubmit={handleLookupAll} className="modal-form">
-        <div className="form-field">
-          <label htmlFor="bulk-url-input">URLs or Domains (one per line)</label>
-          <textarea
+    <div className="space-y-4">
+      <form onSubmit={handleLookupAll} className="space-y-3">
+        <div className="space-y-1.5">
+          <Label htmlFor="bulk-url-input">
+            URLs or Domains (one per line)
+          </Label>
+          <Textarea
             id="bulk-url-input"
-            className="bulk-url-textarea mono"
+            className="font-mono text-xs"
             rows={4}
-            placeholder={"https://example.com/path\napi.example.com\nstaging.local"}
+            placeholder={
+              "https://example.com/path\napi.example.com\nstaging.local"
+            }
             value={bulkInput}
             onChange={(e) => setBulkInput(e.target.value)}
             autoFocus
           />
         </div>
 
-        <div className="bulk-controls-row">
-          <div className="form-field bulk-server-field">
-            <label htmlFor="bulk-dns-server-select">DNS Server</label>
-            <div className="dns-select-row">
-              <select
+        <div className="flex flex-wrap items-end gap-2">
+          <div className="flex-1 space-y-1.5">
+            <Label htmlFor="bulk-dns-server-select">DNS Server</Label>
+            <div className="flex items-center gap-2">
+              <Select
                 id="bulk-dns-server-select"
                 value={selectedDnsServer.id}
                 onChange={(e) => onDnsServerChange(e.target.value)}
@@ -230,87 +240,80 @@ export function BulkUrlPanel({
                     ))}
                   </optgroup>
                 )}
-              </select>
-              <button
+              </Select>
+              <Button
                 type="button"
-                className="btn btn-sm"
+                size="sm"
+                variant="outline"
                 onClick={onOpenDnsManager}
                 disabled={loading || applying}
               >
                 Manage DNS Servers
-              </button>
+              </Button>
             </div>
           </div>
 
-          <button
+          <Button
             type="submit"
-            className="btn btn-primary bulk-lookup-btn"
             disabled={loading || applying || anyRetrying}
           >
             {loading ? "Looking up..." : "Lookup All"}
-          </button>
+          </Button>
         </div>
 
         {error && (
-          <div className="form-error" role="alert">
-            {error}
-          </div>
+          <Alert variant="destructive" role="alert">
+            <AlertDescription>{error}</AlertDescription>
+          </Alert>
         )}
       </form>
 
       {rows.length > 0 && (
-        <div className="bulk-review-section">
-          <div className="bulk-review-summary">
-            <span>
-              {readyItems.length} ready
-              {failedCount > 0 ? ` · ${failedCount} failed` : ""}
-            </span>
+        <div className="space-y-2">
+          <div className="text-xs font-medium text-muted-foreground">
+            {readyItems.length} ready
+            {failedCount > 0 ? ` · ${failedCount} failed` : ""}
           </div>
 
-          <div className="bulk-review-list">
+          <div className="max-h-64 space-y-2 overflow-y-auto pr-1">
             {rows.map((row, index) => {
               const failed = isRowFailed(row.result);
               const label = getRowLabel(row.result);
-              const rowClass = [
-                "bulk-review-row",
-                row.skipped
-                  ? "bulk-review-row-skipped"
-                  : failed
-                    ? "bulk-review-row-failed"
-                    : "bulk-review-row-ready",
-              ].join(" ");
 
               return (
-                <div key={`${label}-${index}`} className={rowClass}>
-                  <div className="bulk-row-main">
-                    <span className="mono bulk-row-host">{label}</span>
+                <div
+                  key={`${label}-${index}`}
+                  className="flex flex-wrap items-center justify-between gap-2 rounded-md border bg-card px-3 py-2 text-xs"
+                >
+                  <div className="flex items-center gap-2">
+                    <span className="font-mono font-medium">{label}</span>
                     {row.skipped ? (
-                      <span className="status-pill status-disabled">
-                        Skipped
-                      </span>
+                      <Badge variant="secondary">Skipped</Badge>
                     ) : failed ? (
-                      <span className="badge badge-conflict">Failed</span>
+                      <Badge variant="destructive">Failed</Badge>
                     ) : (
-                      <span className="status-pill status-active">Ready</span>
+                      <Badge variant="success">Ready</Badge>
                     )}
                   </div>
 
-                  <div className="bulk-row-detail">
+                  <div className="flex items-center gap-2">
                     {failed ? (
-                      <div className="bulk-row-error">
+                      <span className="text-destructive">
                         {row.result.error ??
                           "No IPv4 (A) records found for this hostname."}
-                      </div>
+                      </span>
                     ) : row.result.records.length === 1 ? (
-                      <div className="bulk-row-ip-single">
-                        <span className="mono">{row.result.records[0].ip}</span>
-                        <span className="lookup-meta">
+                      <div className="flex items-center gap-2">
+                        <span className="font-mono">
+                          {row.result.records[0].ip}
+                        </span>
+                        <span className="text-muted-foreground">
                           TTL {row.result.records[0].ttl}s
                         </span>
                       </div>
                     ) : (
-                      <select
-                        className="bulk-ip-select mono"
+                      <Select
+                        className="h-8 w-48 font-mono text-xs"
                         aria-label={`Select IP for ${label}`}
                         value={row.selectedIp}
                         onChange={(e) => handleSelectIp(index, e.target.value)}
@@ -321,23 +324,25 @@ export function BulkUrlPanel({
                             {`${rec.ip} (TTL ${rec.ttl}s)`}
                           </option>
                         ))}
-                      </select>
+                      </Select>
                     )}
 
                     {failed && (
-                      <div className="bulk-row-actions">
-                        <button
+                      <div className="flex items-center gap-1.5">
+                        <Button
                           type="button"
-                          className="btn btn-sm"
+                          size="sm"
+                          variant="outline"
                           aria-label={`Retry ${label}`}
                           disabled={row.retrying || loading || applying}
                           onClick={() => void handleRetryRow(index)}
                         >
                           {row.retrying ? "..." : "Retry"}
-                        </button>
-                        <button
+                        </Button>
+                        <Button
                           type="button"
-                          className="btn btn-sm"
+                          size="sm"
+                          variant="outline"
                           aria-label={
                             row.skipped ? `Unskip ${label}` : `Skip ${label}`
                           }
@@ -345,7 +350,7 @@ export function BulkUrlPanel({
                           onClick={() => handleToggleSkip(index)}
                         >
                           {row.skipped ? "Unskip" : "Skip"}
-                        </button>
+                        </Button>
                       </div>
                     )}
                   </div>
@@ -356,19 +361,20 @@ export function BulkUrlPanel({
         </div>
       )}
 
-      <div className="modal-actions">
-        <button
+      <div className="flex items-center justify-end gap-2 pt-2">
+        <Button
           type="button"
-          className="btn"
+          variant="outline"
           onClick={onCancel}
           disabled={loading || applying}
         >
           Cancel
-        </button>
-        <button
+        </Button>
+        <Button
           type="button"
-          className="btn btn-primary"
-          disabled={readyItems.length === 0 || loading || applying || anyRetrying}
+          disabled={
+            readyItems.length === 0 || loading || applying || anyRetrying
+          }
           onClick={() => void handleApplyClick()}
         >
           {applying
@@ -376,7 +382,7 @@ export function BulkUrlPanel({
             : readyItems.length > 0
               ? `Apply All (${readyItems.length})`
               : "Apply All"}
-        </button>
+        </Button>
       </div>
     </div>
   );
