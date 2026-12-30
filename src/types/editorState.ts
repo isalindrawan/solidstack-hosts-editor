@@ -28,8 +28,6 @@ export type QuickFilter =
   | "duplicates"
   | "conflicts";
 
-export type DuplicateStatus = "duplicate" | "conflict";
-
 export interface EntryIssueFlags {
   duplicate: boolean;
   conflict: boolean;

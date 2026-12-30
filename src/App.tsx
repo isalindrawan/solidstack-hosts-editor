@@ -17,6 +17,7 @@ import { extractErrorMessage } from "@/helpers/errorUtils";
 import { listDnsPresets } from "@/services/dnsService";
 import { loadHosts } from "@/services/hostsService";
 import { loadSettings } from "@/services/settingsService";
+import { useAddEntryDialog } from "@/hooks/useAddEntryDialog";
 import { useAppSettings } from "@/hooks/useAppSettings";
 import { useAppShortcuts } from "@/hooks/useAppShortcuts";
 import { useBackupRestore } from "@/hooks/useBackupRestore";
@@ -106,6 +107,18 @@ function App() {
     handleUnsavedCancel,
     handleUnsavedDiscard,
     handleUnsavedSave,
+  } = useHostsDocument({
+    autoFlushDns,
+    onStatusNotice: setStatusNotice,
+    onResetDependentState: () => resetDependentStateRef.current(),
+    onAfterCommit: () => dismissCleanupNoticeRef.current(),
+    onRunRestoreAction: () => runRestoreActionRef.current(),
+    onBeforeEditMutation: (options) => beforeEditMutationRef.current(options),
+  });
+
+  const currentDocument = history?.present ?? null;
+
+  const {
     isAddOpen,
     addIp,
     setAddIp,
@@ -118,16 +131,11 @@ function App() {
     handleOpenAdd,
     handleCloseAdd,
     handleAddSubmit,
-  } = useHostsDocument({
-    autoFlushDns,
-    onStatusNotice: setStatusNotice,
-    onResetDependentState: () => resetDependentStateRef.current(),
-    onAfterCommit: () => dismissCleanupNoticeRef.current(),
-    onRunRestoreAction: () => runRestoreActionRef.current(),
-    onBeforeEditMutation: (options) => beforeEditMutationRef.current(options),
+  } = useAddEntryDialog({
+    currentDocument,
+    onBeforeOpen: () => beforeEditMutationRef.current(),
+    onCommitDocument: commitDocument,
   });
-
-  const currentDocument = history?.present ?? null;
 
   const {
     entries,

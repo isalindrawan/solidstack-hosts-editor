@@ -5,7 +5,6 @@ import {
   useRef,
   useState,
   type Dispatch,
-  type FormEvent,
   type SetStateAction,
 } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
@@ -27,7 +26,6 @@ import {
   saveHosts,
   saveHostsFileDialog,
   serializeHosts,
-  upsertHostEntry,
 } from "@/services/hostsService";
 import type {
   DocumentHistory,
@@ -59,7 +57,6 @@ export interface UseHostsDocumentOptions {
 
 export interface UseHostsDocumentResult {
   fileMeta: FileMeta | null;
-  savedDocument: HostsDocument | null;
   history: DocumentHistory | null;
   loading: boolean;
   setLoading: Dispatch<SetStateAction<boolean>>;
@@ -78,7 +75,6 @@ export interface UseHostsDocumentResult {
   viewMode: EditorView;
   rawText: string;
   setRawText: Dispatch<SetStateAction<string>>;
-  rawBaselineText: string;
   rawSyntaxErrors: RawSyntaxError[];
   setRawSyntaxErrors: Dispatch<SetStateAction<RawSyntaxError[]>>;
   syncingView: boolean;
@@ -86,10 +82,7 @@ export interface UseHostsDocumentResult {
   canUndo: boolean;
   canRedo: boolean;
   applyLoadedHosts: (loaded: LoadedHosts) => void;
-  loadHostsFile: (path?: string) => Promise<void>;
   commitDocument: (next: HostsDocument) => void;
-  syncRawFromDocument: (doc: HostsDocument) => Promise<void>;
-  syncRawToDocument: () => Promise<HostsDocument | null>;
   handleSwitchToRaw: () => Promise<void>;
   handleSwitchToTable: () => Promise<void>;
   handleUndo: () => void;
@@ -104,21 +97,9 @@ export interface UseHostsDocumentResult {
   handleUnsavedCancel: () => void;
   handleUnsavedDiscard: () => Promise<void>;
   handleUnsavedSave: () => Promise<void>;
-  isAddOpen: boolean;
-  addIp: string;
-  setAddIp: Dispatch<SetStateAction<string>>;
-  addHostname: string;
-  setAddHostname: Dispatch<SetStateAction<string>>;
-  addComment: string;
-  setAddComment: Dispatch<SetStateAction<string>>;
-  addError: string | null;
-  submittingAdd: boolean;
-  handleOpenAdd: () => void;
-  handleCloseAdd: () => void;
-  handleAddSubmit: (e: FormEvent) => Promise<void>;
 }
 
-/** Manage hosts document state, undo/redo history, raw/table view sync, file I/O, unsaved-changes guard, and the Add Entry dialog. */
+/** Manage hosts document state, undo/redo history, raw/table view sync, file I/O, and unsaved-changes guard. */
 export function useHostsDocument({
   autoFlushDns,
   onStatusNotice,
@@ -151,13 +132,6 @@ export function useHostsDocument({
   const [rawBaselineText, setRawBaselineText] = useState("");
   const [rawSyntaxErrors, setRawSyntaxErrors] = useState<RawSyntaxError[]>([]);
   const [syncingView, setSyncingView] = useState(false);
-
-  const [isAddOpen, setIsAddOpen] = useState(false);
-  const [addIp, setAddIp] = useState("");
-  const [addHostname, setAddHostname] = useState("");
-  const [addComment, setAddComment] = useState("");
-  const [addError, setAddError] = useState<string | null>(null);
-  const [submittingAdd, setSubmittingAdd] = useState(false);
 
   const callbacksRef = useRef({
     onStatusNotice,
@@ -612,58 +586,11 @@ export function useHostsDocument({
     }
   }, [fileMeta, pendingUnsavedAction, performOpenDialog, performSave]);
 
-  /** Reset Add Entry dialog fields, cancel inline table editing, and open the dialog. */
-  function handleOpenAdd() {
-    callbacksRef.current.onBeforeEditMutation();
-    setAddIp("");
-    setAddHostname("");
-    setAddComment("");
-    setAddError(null);
-    setIsAddOpen(true);
-  }
-
-  /** Close the Add Entry dialog and clear its form error. */
-  function handleCloseAdd() {
-    setIsAddOpen(false);
-    setAddError(null);
-  }
-
-  /** Validate Add Entry inputs, upsert the entry via backend service, and commit the updated document. */
-  async function handleAddSubmit(e: FormEvent) {
-    e.preventDefault();
-    if (!history || submittingAdd) return;
-
-    const trimmedIp = addIp.trim();
-    const trimmedHostname = addHostname.trim();
-    if (!trimmedIp || !trimmedHostname) {
-      setAddError("IP address and hostname are required.");
-      return;
-    }
-
-    setSubmittingAdd(true);
-    setAddError(null);
-    try {
-      const result = await upsertHostEntry(
-        history.present,
-        trimmedIp,
-        trimmedHostname,
-        addComment.trim() || null,
-      );
-      commitDocument(result.document);
-      setIsAddOpen(false);
-    } catch (err) {
-      setAddError(extractErrorMessage(err));
-    } finally {
-      setSubmittingAdd(false);
-    }
-  }
-
   const canUndo = Boolean(history && (history.past.length > 0 || hasRawEdits));
   const canRedo = Boolean(history && history.future.length > 0);
 
   return {
     fileMeta,
-    savedDocument,
     history,
     loading,
     setLoading,
@@ -680,7 +607,6 @@ export function useHostsDocument({
     viewMode,
     rawText,
     setRawText,
-    rawBaselineText,
     rawSyntaxErrors,
     setRawSyntaxErrors,
     syncingView,
@@ -688,10 +614,7 @@ export function useHostsDocument({
     canUndo,
     canRedo,
     applyLoadedHosts,
-    loadHostsFile,
     commitDocument,
-    syncRawFromDocument,
-    syncRawToDocument,
     handleSwitchToRaw,
     handleSwitchToTable,
     handleUndo,
@@ -706,17 +629,5 @@ export function useHostsDocument({
     handleUnsavedCancel,
     handleUnsavedDiscard,
     handleUnsavedSave,
-    isAddOpen,
-    addIp,
-    setAddIp,
-    addHostname,
-    setAddHostname,
-    addComment,
-    setAddComment,
-    addError,
-    submittingAdd,
-    handleOpenAdd,
-    handleCloseAdd,
-    handleAddSubmit,
   };
 }

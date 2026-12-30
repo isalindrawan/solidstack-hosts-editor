@@ -65,28 +65,6 @@ export interface ParseRawResult {
   errors: RawSyntaxError[];
 }
 
-export type DedupRemovalReason =
-  | "exact_duplicate"
-  | "superseded_ip"
-  | "disabled_shadow";
-
-export interface DedupRemovedEntry {
-  entry: HostEntry;
-  reason: DedupRemovalReason;
-}
-
-export interface DedupGroup {
-  hostname: string;
-  survivor: HostEntry;
-  removed: DedupRemovedEntry[];
-}
-
-export interface DedupPreview {
-  groups: DedupGroup[];
-  totalRemoved: number;
-  document: HostsDocument;
-}
-
 export type IpFamily = "ipv4" | "ipv6" | "other";
 
 export type DuplicateRemovalReason = "exact_duplicate" | "disabled_shadow";
