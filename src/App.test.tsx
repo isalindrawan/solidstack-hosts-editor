@@ -3546,38 +3546,63 @@ describe("App (v2 Redesign: Export, Backup, Import, Resolve Conflicts & Guardrai
     const hostnameSortBtn = screen.getByRole("button", {
       name: /sort by hostname/i,
     });
+    const hostnameHeader = hostnameSortBtn.closest("th")!;
+    expect(hostnameHeader).toHaveAttribute("aria-sort", "none");
+
     fireEvent.click(hostnameSortBtn);
+    expect(hostnameHeader).toHaveAttribute("aria-sort", "ascending");
     expect(screen.getByText("host-001.local")).toBeInTheDocument();
     expect(screen.getByText("Showing 1–200 of 205")).toBeInTheDocument();
     expect(screen.queryByText(/unsaved changes/i)).not.toBeInTheDocument();
 
     // Click Hostname sort again -> desc (host-205.local first)
     fireEvent.click(hostnameSortBtn);
+    expect(hostnameHeader).toHaveAttribute("aria-sort", "descending");
     expect(screen.getByText("host-205.local")).toBeInTheDocument();
     expect(screen.queryByText("host-001.local")).not.toBeInTheDocument();
 
-    // Third click -> original order (host-205.local first)
+    // Third click -> original order (aria-sort returns to "none")
     fireEvent.click(hostnameSortBtn);
+    expect(hostnameHeader).toHaveAttribute("aria-sort", "none");
     expect(screen.getByText("host-205.local")).toBeInTheDocument();
     expect(screen.queryByText(/unsaved changes/i)).not.toBeInTheDocument();
   });
 
-  it("opens About dialog from Menubar with SolidStack Host Editor metadata", async () => {
-    mockIPC((cmd) => {
-      if (cmd === "load_hosts") return makeInitialHosts();
-      if (cmd === "load_settings") return { theme: "system" };
-      return null;
-    });
+  it("opens About dialog from Menubar with SolidStack Host Editor metadata and falls back to window.open when opener IPC fails", async () => {
+    const openSpy = vi.spyOn(window, "open").mockImplementation(() => null);
+    try {
+      mockIPC((cmd) => {
+        if (cmd === "load_hosts") return makeInitialHosts();
+        if (cmd === "load_settings") return { theme: "system" };
+        if (cmd === "plugin:opener|open_url") {
+          throw "opener unavailable";
+        }
+        return null;
+      });
 
-    render(<App />);
-    expect(await screen.findByText("localhost")).toBeInTheDocument();
+      render(<App />);
+      expect(await screen.findByText("localhost")).toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole("button", { name: /^about$/i }));
-    const dialog = await screen.findByRole("dialog", { name: /about/i });
-    expect(dialog).toHaveTextContent("SolidStack Host Editor");
-    expect(dialog).toHaveTextContent("0.1.0");
-    expect(dialog).toHaveTextContent("Faisal Indrawan");
-    expect(dialog).toHaveTextContent("github.com/isalindrawan");
-    expect(dialog).toHaveTextContent(/open source/i);
+      fireEvent.click(screen.getByRole("button", { name: /^about$/i }));
+      const dialog = await screen.findByRole("dialog", { name: /about/i });
+      expect(dialog).toHaveTextContent("SolidStack Host Editor");
+      expect(dialog).toHaveTextContent("0.1.0");
+      expect(dialog).toHaveTextContent("Faisal Indrawan");
+      expect(dialog).toHaveTextContent("github.com/isalindrawan");
+      expect(dialog).toHaveTextContent(/open source/i);
+
+      fireEvent.click(
+        within(dialog).getByRole("button", { name: /github\.com\/isalindrawan/i }),
+      );
+      await waitFor(() => {
+        expect(openSpy).toHaveBeenCalledWith(
+          "https://github.com/isalindrawan",
+          "_blank",
+          "noopener,noreferrer",
+        );
+      });
+    } finally {
+      openSpy.mockRestore();
+    }
   });
 });

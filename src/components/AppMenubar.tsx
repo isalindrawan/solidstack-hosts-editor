@@ -309,15 +309,14 @@ export function AppMenubar({
               </MenubarSub>
             </MenubarContent>
           </MenubarMenu>
-
-          <button
-            type="button"
-            onClick={onOpenAbout}
-            className="flex cursor-pointer select-none items-center rounded-sm px-2.5 py-1 text-sm font-medium outline-none hover:bg-accent hover:text-accent-foreground focus-visible:bg-accent focus-visible:text-accent-foreground"
-          >
-            About
-          </button>
         </Menubar>
+        <button
+          type="button"
+          onClick={onOpenAbout}
+          className="flex h-9 cursor-pointer select-none items-center rounded-md border bg-background px-3 text-sm font-medium shadow-xs outline-none hover:bg-accent hover:text-accent-foreground focus-visible:ring-2 focus-visible:ring-ring"
+        >
+          About
+        </button>
       </div>
 
       {fileMeta && (
