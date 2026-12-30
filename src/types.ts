@@ -208,3 +208,61 @@ export interface DedupPreview {
   totalRemoved: number;
   document: HostsDocument;
 }
+
+export type IpFamily = "ipv4" | "ipv6" | "other";
+
+export type DuplicateRemovalReason = "exact_duplicate" | "disabled_shadow";
+
+export interface DuplicateRemovedEntry {
+  entry: HostEntry;
+  reason: DuplicateRemovalReason;
+}
+
+export interface DuplicateGroup {
+  ip: string;
+  hostname: string;
+  survivor: HostEntry;
+  removed: DuplicateRemovedEntry[];
+}
+
+export interface DuplicatesPreview {
+  groups: DuplicateGroup[];
+  totalRemoved: number;
+  document: HostsDocument;
+}
+
+export interface ConflictIpOption {
+  canonicalIp: string;
+  representative: HostEntry;
+  entryIds: string[];
+}
+
+export interface ConflictGroup {
+  groupKey: string;
+  hostname: string;
+  ipFamily: IpFamily;
+  defaultCanonicalIp: string;
+  options: ConflictIpOption[];
+}
+
+export interface ConflictsPreview {
+  groups: ConflictGroup[];
+  totalConflictingEntries: number;
+}
+
+export interface ConflictResolutionChoice {
+  groupKey: string;
+  chosenCanonicalIp: string | null;
+}
+
+export interface ResolveConflictsResult {
+  document: HostsDocument;
+  removedCount: number;
+}
+
+export interface ImportHostsPreview {
+  path: string;
+  document: HostsDocument;
+  entryCount: number;
+  errors: RawSyntaxError[];
+}

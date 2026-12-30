@@ -1,56 +1,177 @@
-import type { HostEntry } from "./types";
+import type { HostEntry, HostsDocument, IpFamily } from "./types";
 
-export type QuickFilter = "all" | "active" | "disabled" | "duplicates";
+export type QuickFilter =
+  | "all"
+  | "active"
+  | "disabled"
+  | "duplicates"
+  | "conflicts";
 
 export type DuplicateStatus = "duplicate" | "conflict";
+
+export interface EntryIssueFlags {
+  duplicate: boolean;
+  conflict: boolean;
+}
 
 export interface FilterCounts {
   all: number;
   active: number;
   disabled: number;
   duplicates: number;
+  conflicts: number;
 }
+
+const IPV4_REGEX = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/;
+const HEX_GROUP_REGEX = /^[0-9a-fA-F]{1,4}$/;
+const ENTRY_ID_REGEX = /^entry-(\d+)$/;
 
 export function normalizeHostname(hostname: string): string {
   return hostname.trim().replace(/\.+$/, "").toLowerCase();
 }
 
-export function getDuplicateStatusMap(
+function parseIpv4Canonical(trimmed: string): string | null {
+  const match = IPV4_REGEX.exec(trimmed);
+  if (!match) return null;
+  const octets: number[] = [];
+  for (let i = 1; i <= 4; i += 1) {
+    const part = match[i];
+    if (part.length > 1 && part.startsWith("0")) return null;
+    const n = Number(part);
+    if (!Number.isInteger(n) || n < 0 || n > 255) return null;
+    octets.push(n);
+  }
+  return octets.join(".");
+}
+
+function parseIpv6Canonical(trimmed: string): string | null {
+  if (!trimmed.includes(":")) return null;
+  const doubleColonParts = trimmed.split("::");
+  if (doubleColonParts.length > 2) return null;
+
+  const leftRaw = doubleColonParts[0] ? doubleColonParts[0].split(":") : [];
+  const rightRaw =
+    doubleColonParts.length === 2 && doubleColonParts[1]
+      ? doubleColonParts[1].split(":")
+      : [];
+
+  if (
+    leftRaw.some((g) => !HEX_GROUP_REGEX.test(g)) ||
+    rightRaw.some((g) => !HEX_GROUP_REGEX.test(g))
+  ) {
+    return null;
+  }
+
+  let groups: number[];
+  if (doubleColonParts.length === 1) {
+    if (leftRaw.length !== 8) return null;
+    groups = leftRaw.map((g) => parseInt(g, 16));
+  } else {
+    const missing = 8 - (leftRaw.length + rightRaw.length);
+    if (missing < 1) return null;
+    groups = [
+      ...leftRaw.map((g) => parseInt(g, 16)),
+      ...Array<number>(missing).fill(0),
+      ...rightRaw.map((g) => parseInt(g, 16)),
+    ];
+  }
+
+  // RFC 5952: compress longest run of >= 2 zero groups
+  let bestStart = -1;
+  let bestLen = 0;
+  let curStart = -1;
+  let curLen = 0;
+  for (let i = 0; i < 8; i += 1) {
+    if (groups[i] === 0) {
+      if (curStart === -1) curStart = i;
+      curLen += 1;
+      if (curLen > bestLen) {
+        bestStart = curStart;
+        bestLen = curLen;
+      }
+    } else {
+      curStart = -1;
+      curLen = 0;
+    }
+  }
+
+  if (bestLen < 2) {
+    return groups.map((g) => g.toString(16)).join(":");
+  }
+
+  const before = groups
+    .slice(0, bestStart)
+    .map((g) => g.toString(16))
+    .join(":");
+  const after = groups
+    .slice(bestStart + bestLen)
+    .map((g) => g.toString(16))
+    .join(":");
+  return `${before}::${after}`;
+}
+
+export function canonicalizeIp(ip: string): {
+  canonicalIp: string;
+  family: IpFamily;
+} {
+  const trimmed = ip.trim();
+  const v4 = parseIpv4Canonical(trimmed);
+  if (v4 !== null) {
+    return { canonicalIp: v4, family: "ipv4" };
+  }
+  const v6 = parseIpv6Canonical(trimmed);
+  if (v6 !== null) {
+    return { canonicalIp: v6, family: "ipv6" };
+  }
+  return { canonicalIp: trimmed.toLowerCase(), family: "other" };
+}
+
+export function getEntryIssueFlagsMap(
   entries: HostEntry[],
-): Map<string, DuplicateStatus> {
-  const byHost = new Map<string, Set<string>>();
-  const counts = new Map<string, number>();
+): Map<string, EntryIssueFlags> {
+  const exactPairCounts = new Map<string, number>();
+  const hostFamilyIps = new Map<string, Set<string>>();
+  const parsed = entries.map((entry) => {
+    const normHost = normalizeHostname(entry.hostname);
+    const { canonicalIp, family } = canonicalizeIp(entry.ip);
+    if (normHost) {
+      const pairKey = `${canonicalIp}\0${normHost}`;
+      exactPairCounts.set(pairKey, (exactPairCounts.get(pairKey) ?? 0) + 1);
 
-  for (const entry of entries) {
-    const key = normalizeHostname(entry.hostname);
-    if (!key) continue;
-    counts.set(key, (counts.get(key) ?? 0) + 1);
-    let ips = byHost.get(key);
-    if (!ips) {
-      ips = new Set<string>();
-      byHost.set(key, ips);
+      const hostFamilyKey = `${normHost}\0${family}`;
+      let ips = hostFamilyIps.get(hostFamilyKey);
+      if (!ips) {
+        ips = new Set<string>();
+        hostFamilyIps.set(hostFamilyKey, ips);
+      }
+      ips.add(canonicalIp);
     }
-    ips.add(entry.ip.trim().toLowerCase());
-  }
+    return { entry, normHost, canonicalIp, family };
+  });
 
-  const result = new Map<string, DuplicateStatus>();
-  for (const [key, count] of counts) {
-    if (count >= 2) {
-      const distinctIps = byHost.get(key)?.size ?? 0;
-      result.set(key, distinctIps > 1 ? "conflict" : "duplicate");
+  const result = new Map<string, EntryIssueFlags>();
+  for (const { entry, normHost, canonicalIp, family } of parsed) {
+    if (!normHost) {
+      result.set(entry.id, { duplicate: false, conflict: false });
+      continue;
     }
+    const duplicate =
+      (exactPairCounts.get(`${canonicalIp}\0${normHost}`) ?? 0) >= 2;
+    const conflict =
+      (hostFamilyIps.get(`${normHost}\0${family}`)?.size ?? 0) >= 2;
+    result.set(entry.id, { duplicate, conflict });
   }
-
   return result;
 }
 
 export function computeFilterCounts(
   entries: HostEntry[],
-  duplicateMap: Map<string, DuplicateStatus>,
+  flagsByEntryId: Map<string, EntryIssueFlags>,
 ): FilterCounts {
   let active = 0;
   let disabled = 0;
   let duplicates = 0;
+  let conflicts = 0;
 
   for (const entry of entries) {
     if (entry.enabled) {
@@ -58,9 +179,9 @@ export function computeFilterCounts(
     } else {
       disabled += 1;
     }
-    if (duplicateMap.has(normalizeHostname(entry.hostname))) {
-      duplicates += 1;
-    }
+    const flags = flagsByEntryId.get(entry.id);
+    if (flags?.duplicate) duplicates += 1;
+    if (flags?.conflict) conflicts += 1;
   }
 
   return {
@@ -68,6 +189,7 @@ export function computeFilterCounts(
     active,
     disabled,
     duplicates,
+    conflicts,
   };
 }
 
@@ -75,17 +197,17 @@ export function filterEntries(
   entries: HostEntry[],
   activeFilter: QuickFilter,
   searchQuery: string,
-  duplicateMap: Map<string, DuplicateStatus>,
+  flagsByEntryId: Map<string, EntryIssueFlags>,
 ): HostEntry[] {
   const needle = searchQuery.trim().toLowerCase();
 
   return entries.filter((entry) => {
     if (activeFilter === "active" && !entry.enabled) return false;
     if (activeFilter === "disabled" && entry.enabled) return false;
-    if (
-      activeFilter === "duplicates" &&
-      !duplicateMap.has(normalizeHostname(entry.hostname))
-    ) {
+    if (activeFilter === "duplicates" && !flagsByEntryId.get(entry.id)?.duplicate) {
+      return false;
+    }
+    if (activeFilter === "conflicts" && !flagsByEntryId.get(entry.id)?.conflict) {
       return false;
     }
 
@@ -97,4 +219,30 @@ export function filterEntries(
       (entry.comment !== null && entry.comment.toLowerCase().includes(needle))
     );
   });
+}
+
+export function mergeImportedDocument(
+  current: HostsDocument,
+  imported: HostsDocument,
+): HostsDocument {
+  let maxId = 0;
+  for (const node of current.nodes) {
+    if (node.kind === "entry") {
+      const match = ENTRY_ID_REGEX.exec(node.id);
+      if (match) {
+        const num = Number(match[1]);
+        if (num > maxId) maxId = num;
+      }
+    }
+  }
+
+  const reIdImported = imported.nodes.map((node) => {
+    if (node.kind !== "entry") return { ...node };
+    maxId += 1;
+    return { ...node, id: `entry-${maxId}` };
+  });
+
+  return {
+    nodes: [...current.nodes, ...reIdImported],
+  };
 }
