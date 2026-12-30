@@ -5,10 +5,11 @@ use crate::dns::{
 };
 use crate::flusher::{DnsFlushResult, DnsFlusher, WindowsDnsFlusher};
 use crate::hosts::{
-    parse_hosts, parse_raw_hosts, preview_conflicts, preview_deduplication, preview_duplicates,
-    resolve_conflicts, serialize_hosts, upsert_entry, validate_document, ConflictResolutionChoice,
-    ConflictsPreview, DedupPreview, DuplicatesPreview, HostsDocument, ParseRawResult,
-    ResolveConflictsResult, UpsertResult, ValidationError,
+    parse_hosts, parse_hosts_for_import, parse_raw_hosts, preview_conflicts,
+    preview_deduplication, preview_duplicates, resolve_conflicts, serialize_hosts, upsert_entry,
+    validate_document, ConflictResolutionChoice, ConflictsPreview, DedupPreview, DuplicatesPreview,
+    HostsDocument, HostsNode, ParseRawResult, RawSyntaxError, ResolveConflictsResult, UpsertResult,
+    ValidationError,
 };
 use crate::settings::AppSettings;
 use serde::{Deserialize, Serialize};
@@ -50,6 +51,15 @@ pub struct RestoredBackup {
     pub raw_text: String,
     pub backup_id: String,
     pub flush_result: Option<DnsFlushResult>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ImportHostsPreview {
+    pub path: String,
+    pub document: HostsDocument,
+    pub entry_count: usize,
+    pub errors: Vec<RawSyntaxError>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -182,6 +192,53 @@ impl AppService {
 
     pub fn parse_raw_hosts(&self, raw_text: &str) -> ParseRawResult {
         parse_raw_hosts(raw_text)
+    }
+
+    pub fn export_hosts(
+        &self,
+        path: PathBuf,
+        document: &HostsDocument,
+    ) -> Result<String, SaveError> {
+        let errors = validate_document(document);
+        if !errors.is_empty() {
+            return Err(SaveError::Validation { errors });
+        }
+
+        let raw_text = serialize_hosts(document);
+        write_file_safely(&path, raw_text.as_bytes()).map_err(|e| SaveError::Io {
+            message: format!("Failed to export hosts file '{}': {}", path.display(), e),
+        })?;
+
+        Ok(path.to_string_lossy().into_owned())
+    }
+
+    pub fn create_manual_backup(&self, path: PathBuf) -> Result<BackupEntry, String> {
+        match self.backup_manager().create_backup(&path)? {
+            Some(entry) => Ok(entry),
+            None => Err(format!(
+                "Cannot back up '{}': file does not exist.",
+                path.display()
+            )),
+        }
+    }
+
+    pub fn read_hosts_for_import(&self, path: PathBuf) -> Result<ImportHostsPreview, String> {
+        let raw_text = fs::read_to_string(&path)
+            .map_err(|e| format!("Failed to read import file '{}': {}", path.display(), e))?;
+        let parsed = parse_hosts_for_import(&raw_text);
+        let entry_count = parsed
+            .document
+            .nodes
+            .iter()
+            .filter(|node| matches!(node, HostsNode::Entry(_)))
+            .count();
+
+        Ok(ImportHostsPreview {
+            path: path.to_string_lossy().into_owned(),
+            document: parsed.document,
+            entry_count,
+            errors: parsed.errors,
+        })
     }
 
     pub fn list_backups(&self) -> Result<Vec<BackupEntry>, String> {

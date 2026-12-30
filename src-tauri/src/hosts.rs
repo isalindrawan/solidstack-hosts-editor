@@ -718,6 +718,14 @@ pub fn parse_hosts(raw_text: &str) -> HostsDocument {
 }
 
 pub fn parse_raw_hosts(raw_text: &str) -> ParseRawResult {
+    parse_raw_hosts_inner(raw_text, true)
+}
+
+pub fn parse_hosts_for_import(raw_text: &str) -> ParseRawResult {
+    parse_raw_hosts_inner(raw_text, false)
+}
+
+fn parse_raw_hosts_inner(raw_text: &str, keep_malformed_as_comment: bool) -> ParseRawResult {
     let text = raw_text.strip_prefix('\u{feff}').unwrap_or(raw_text);
     let mut nodes = Vec::new();
     let mut errors = Vec::new();
@@ -752,9 +760,11 @@ pub fn parse_raw_hosts(raw_text: &str) -> ParseRawResult {
                     line: line_number,
                     message,
                 });
-                nodes.push(HostsNode::Comment {
-                    raw: line.to_string(),
-                });
+                if keep_malformed_as_comment {
+                    nodes.push(HostsNode::Comment {
+                        raw: line.to_string(),
+                    });
+                }
             }
         }
     }

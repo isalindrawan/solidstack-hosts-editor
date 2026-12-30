@@ -2153,3 +2153,88 @@ fn preview_and_resolve_conflicts_separates_ip_families_and_supports_skip() {
     let remaining: Vec<_> = result.document.nodes.iter().filter_map(entry_tuple).collect();
     assert_eq!(remaining.len(), 5);
 }
+
+#[test]
+fn export_hosts_writes_validated_copy_without_backup_or_dns_flush() {
+    let dir = TempDir::new("export-hosts");
+    let sys_hosts = dir.path().join("system_hosts");
+    let export_path = dir.path().join("exported_hosts.txt");
+    let app_data = dir.path().join("appdata");
+    fs::write(&sys_hosts, "127.0.0.1 localhost\r\n").unwrap();
+
+    let flusher = FakeFlusher::ok("Flushed");
+    let service = AppService::with_flusher(sys_hosts, app_data, flusher.clone());
+    let loaded = service.load_hosts(None).expect("load system hosts");
+
+    let exported = service
+        .export_hosts(export_path.clone(), &loaded.document)
+        .expect("export valid document");
+    assert_eq!(exported, export_path.to_string_lossy());
+    assert_eq!(
+        fs::read_to_string(&export_path).unwrap(),
+        "127.0.0.1\tlocalhost\r\n"
+    );
+    assert_eq!(flusher.call_count(), 0);
+    assert!(service.list_backups().unwrap().is_empty());
+
+    let mut invalid_doc = loaded.document.clone();
+    if let HostsNode::Entry(ref mut e) = invalid_doc.nodes[0] {
+        e.ip = "999.999.999.999".to_string();
+    }
+    let err = service
+        .export_hosts(export_path, &invalid_doc)
+        .expect_err("export should reject invalid IP");
+    assert!(matches!(err, SaveError::Validation { .. }));
+}
+
+#[test]
+fn create_manual_backup_snapshots_existing_file_and_errors_when_missing() {
+    let dir = TempDir::new("manual-backup");
+    let hosts_path = dir.path().join("hosts");
+    let missing_path = dir.path().join("missing_hosts");
+    let app_data = dir.path().join("appdata");
+    fs::write(&hosts_path, "127.0.0.1 localhost\r\n").unwrap();
+
+    let service = AppService::new(hosts_path.clone(), app_data);
+    let backup = service
+        .create_manual_backup(hosts_path)
+        .expect("create manual backup");
+    assert!(backup.id.starts_with("hosts-"));
+    let backups = service.list_backups().expect("list backups");
+    assert_eq!(backups.len(), 1);
+    assert_eq!(backups[0].id, backup.id);
+
+    let err = service.create_manual_backup(missing_path);
+    assert!(err.is_err());
+}
+
+#[test]
+fn read_hosts_for_import_counts_entries_and_drops_malformed_lines_with_warnings() {
+    let dir = TempDir::new("import-hosts");
+    let sys_hosts = dir.path().join("system_hosts");
+    let import_path = dir.path().join("external_hosts");
+    fs::write(&sys_hosts, "127.0.0.1 localhost\r\n").unwrap();
+    fs::write(
+        &import_path,
+        concat!(
+            "# External list\r\n",
+            "10.0.0.1 alpha.local\r\n",
+            "not-an-ip malformed.local\r\n",
+            "10.0.0.2 beta.local\r\n",
+        ),
+    )
+    .unwrap();
+
+    let service = AppService::new(sys_hosts, dir.path().join("appdata"));
+    let preview = service
+        .read_hosts_for_import(import_path.clone())
+        .expect("read hosts for import");
+    assert_eq!(preview.path, import_path.to_string_lossy());
+    assert_eq!(preview.entry_count, 2);
+    assert_eq!(preview.errors.len(), 1);
+    assert_eq!(preview.errors[0].line, 3);
+    let serialized = service.serialize_hosts(&preview.document);
+    assert!(!serialized.contains("not-an-ip"));
+    assert!(serialized.contains("alpha.local"));
+    assert!(serialized.contains("beta.local"));
+}

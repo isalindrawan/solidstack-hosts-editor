@@ -12,7 +12,9 @@ use crate::hosts::{
     ConflictResolutionChoice, ConflictsPreview, DedupPreview, DuplicatesPreview, HostsDocument,
     ParseRawResult, ResolveConflictsResult, UpsertResult,
 };
-use crate::service::{AppService, LoadedHosts, RestoredBackup, SaveError, SavedHosts};
+use crate::service::{
+    AppService, ImportHostsPreview, LoadedHosts, RestoredBackup, SaveError, SavedHosts,
+};
 use crate::settings::AppSettings;
 use std::path::PathBuf;
 use tauri::State;
@@ -30,6 +32,28 @@ fn save_hosts(
     state: State<'_, AppService>,
 ) -> Result<SavedHosts, SaveError> {
     state.save_hosts(PathBuf::from(path), &document, flush_dns)
+}
+
+#[tauri::command]
+fn export_hosts(
+    path: String,
+    document: HostsDocument,
+    state: State<'_, AppService>,
+) -> Result<String, SaveError> {
+    state.export_hosts(PathBuf::from(path), &document)
+}
+
+#[tauri::command]
+fn create_backup(path: String, state: State<'_, AppService>) -> Result<BackupEntry, String> {
+    state.create_manual_backup(PathBuf::from(path))
+}
+
+#[tauri::command]
+fn read_hosts_for_import(
+    path: String,
+    state: State<'_, AppService>,
+) -> Result<ImportHostsPreview, String> {
+    state.read_hosts_for_import(PathBuf::from(path))
 }
 
 #[tauri::command]
@@ -160,6 +184,9 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             load_hosts,
             save_hosts,
+            export_hosts,
+            create_backup,
+            read_hosts_for_import,
             serialize_hosts,
             parse_raw_hosts,
             list_backups,
