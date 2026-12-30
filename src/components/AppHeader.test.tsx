@@ -43,16 +43,23 @@ describe("AppMenubar & QuickActionBar", () => {
     onSwitchToTable: vi.fn(),
     onSwitchToRaw: vi.fn(),
     onThemeChange: vi.fn(),
+    onOpenAbout: vi.fn(),
   };
 
-  it("renders all 5 Menubar triggers and file metadata badges", () => {
-    render(<AppMenubar {...baseProps} />);
+  it("renders all Menubar triggers including About next to View and file metadata badges", () => {
+    const onOpenAbout = vi.fn();
+    render(<AppMenubar {...baseProps} onOpenAbout={onOpenAbout} />);
 
+    expect(screen.getByText("SolidStack Host Editor")).toBeInTheDocument();
     expect(screen.getByRole("menuitem", { name: "File" })).toBeInTheDocument();
     expect(screen.getByRole("menuitem", { name: "Edit" })).toBeInTheDocument();
     expect(screen.getByRole("menuitem", { name: "Entries" })).toBeInTheDocument();
     expect(screen.getByRole("menuitem", { name: "DNS" })).toBeInTheDocument();
     expect(screen.getByRole("menuitem", { name: "View" })).toBeInTheDocument();
+    const aboutButton = screen.getByRole("button", { name: /^about$/i });
+    expect(aboutButton).toBeInTheDocument();
+    fireEvent.click(aboutButton);
+    expect(onOpenAbout).toHaveBeenCalledTimes(1);
     expect(
       screen.getByText("C:\\Windows\\System32\\drivers\\etc\\hosts"),
     ).toBeInTheDocument();

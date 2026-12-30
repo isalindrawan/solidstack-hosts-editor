@@ -3510,4 +3510,74 @@ describe("App (v2 Redesign: Export, Backup, Import, Resolve Conflicts & Guardrai
     expect(screen.getByText("1.1.1.1")).toBeInTheDocument();
     expect(screen.queryByText("2.2.2.2")).not.toBeInTheDocument();
   });
+
+  it("sorts table columns view-only (asc -> desc -> original), resets to page 1, and does not dirty the file", async () => {
+    const manyNodes = Array.from({ length: 205 }, (_, i) => ({
+      kind: "entry" as const,
+      id: `entry-${i + 1}`,
+      enabled: true,
+      ip: `10.0.0.${i + 1}`,
+      hostname: `host-${String(205 - i).padStart(3, "0")}.local`,
+      comment: null,
+    }));
+
+    mockIPC((cmd) => {
+      if (cmd === "load_hosts") {
+        return {
+          path: SYSTEM_HOSTS_PATH,
+          isSystemHosts: true,
+          rawText: "",
+          document: { nodes: manyNodes },
+        };
+      }
+      if (cmd === "load_settings") return { theme: "system" };
+      return null;
+    });
+
+    render(<App />);
+    expect(await screen.findByText("host-205.local")).toBeInTheDocument();
+
+    // Jump to page 2 first
+    const nav = screen.getByRole("navigation", { name: /table pagination/i });
+    fireEvent.click(within(nav).getByRole("button", { name: "2" }));
+    expect(screen.getByText("host-005.local")).toBeInTheDocument();
+
+    // Click Hostname sort -> asc (resets to page 1 -> host-001.local appears first)
+    const hostnameSortBtn = screen.getByRole("button", {
+      name: /sort by hostname/i,
+    });
+    fireEvent.click(hostnameSortBtn);
+    expect(screen.getByText("host-001.local")).toBeInTheDocument();
+    expect(screen.getByText("Showing 1–200 of 205")).toBeInTheDocument();
+    expect(screen.queryByText(/unsaved changes/i)).not.toBeInTheDocument();
+
+    // Click Hostname sort again -> desc (host-205.local first)
+    fireEvent.click(hostnameSortBtn);
+    expect(screen.getByText("host-205.local")).toBeInTheDocument();
+    expect(screen.queryByText("host-001.local")).not.toBeInTheDocument();
+
+    // Third click -> original order (host-205.local first)
+    fireEvent.click(hostnameSortBtn);
+    expect(screen.getByText("host-205.local")).toBeInTheDocument();
+    expect(screen.queryByText(/unsaved changes/i)).not.toBeInTheDocument();
+  });
+
+  it("opens About dialog from Menubar with SolidStack Host Editor metadata", async () => {
+    mockIPC((cmd) => {
+      if (cmd === "load_hosts") return makeInitialHosts();
+      if (cmd === "load_settings") return { theme: "system" };
+      return null;
+    });
+
+    render(<App />);
+    expect(await screen.findByText("localhost")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: /^about$/i }));
+    const dialog = await screen.findByRole("dialog", { name: /about/i });
+    expect(dialog).toHaveTextContent("SolidStack Host Editor");
+    expect(dialog).toHaveTextContent("0.1.0");
+    expect(dialog).toHaveTextContent("Faisal Indrawan");
+    expect(dialog).toHaveTextContent("github.com/isalindrawan");
+    expect(dialog).toHaveTextContent(/open source/i);
+  });
 });

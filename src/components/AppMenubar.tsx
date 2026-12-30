@@ -72,6 +72,7 @@ export interface AppMenubarProps {
   onSwitchToTable: () => void;
   onSwitchToRaw: () => void;
   onThemeChange: (theme: ThemePreference) => void;
+  onOpenAbout: () => void;
 }
 
 export function AppMenubar({
@@ -110,12 +111,13 @@ export function AppMenubar({
   onSwitchToTable,
   onSwitchToRaw,
   onThemeChange,
+  onOpenAbout,
 }: AppMenubarProps) {
   return (
     <div className="flex flex-wrap items-center justify-between gap-3 border-b bg-card px-4 py-2">
       <div className="flex items-center gap-3">
         <span className="text-sm font-semibold tracking-tight">
-          Windows Hosts Editor
+          SolidStack Host Editor
         </span>
         <Menubar>
           <MenubarMenu>
@@ -307,6 +309,14 @@ export function AppMenubar({
               </MenubarSub>
             </MenubarContent>
           </MenubarMenu>
+
+          <button
+            type="button"
+            onClick={onOpenAbout}
+            className="flex cursor-pointer select-none items-center rounded-sm px-2.5 py-1 text-sm font-medium outline-none hover:bg-accent hover:text-accent-foreground focus-visible:bg-accent focus-visible:text-accent-foreground"
+          >
+            About
+          </button>
         </Menubar>
       </div>
 

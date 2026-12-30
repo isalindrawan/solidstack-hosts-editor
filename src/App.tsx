@@ -22,6 +22,7 @@ import { IpPickerDialog } from "@/components/dialogs/IpPickerDialog";
 import { RemoveDuplicatesDialog } from "@/components/dialogs/RemoveDuplicatesDialog";
 import { ResolveConflictsDialog } from "@/components/dialogs/ResolveConflictsDialog";
 import { ImportHostsDialog } from "@/components/dialogs/ImportHostsDialog";
+import { AboutDialog } from "@/components/dialogs/AboutDialog";
 import { RestoreBackupDialog } from "@/components/dialogs/RestoreBackupDialog";
 import {
   UnsavedChangesDialog,
@@ -31,10 +32,14 @@ import type { BulkReadyEntry } from "@/BulkUrlPanel";
 import { DnsServersDialog } from "@/DnsServersDialog";
 import {
   computeFilterCounts,
+  cycleSortState,
   filterEntries,
   getEntryIssueFlagsMap,
   mergeImportedDocument,
+  sortEntries,
   type QuickFilter,
+  type SortColumn,
+  type SortState,
 } from "@/entryFilters";
 import {
   BUILTIN_DNS_PRESETS,
@@ -248,10 +253,12 @@ function App() {
   const [importPreview, setImportPreview] = useState<ImportHostsPreview | null>(
     null,
   );
+  const [isAboutOpen, setIsAboutOpen] = useState(false);
 
   const [searchQuery, setSearchQuery] = useState("");
   const deferredSearchQuery = useDeferredValue(searchQuery);
   const [activeFilter, setActiveFilter] = useState<QuickFilter>("all");
+  const [sortState, setSortState] = useState<SortState>(null);
   const [currentPage, setCurrentPage] = useState(0);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
 
@@ -289,6 +296,7 @@ function App() {
     setEditDraft(null);
     setSearchQuery("");
     setActiveFilter("all");
+    setSortState(null);
     setCurrentPage(0);
     setSelectedIds(new Set());
     setDuplicatesPreview(null);
@@ -886,7 +894,8 @@ function App() {
         pendingUnsavedAction !== null ||
         duplicatesPreview !== null ||
         conflictsPreview !== null ||
-        importPreview !== null
+        importPreview !== null ||
+        isAboutOpen
       ) {
         return;
       }
@@ -930,6 +939,7 @@ function App() {
     duplicatesPreview,
     conflictsPreview,
     importPreview,
+    isAboutOpen,
   ]);
 
   const dnsServers = useMemo(
@@ -1488,16 +1498,20 @@ function App() {
     [entries, issueFlagsByEntryId],
   );
 
-  const visibleEntries = useMemo(
-    () =>
-      filterEntries(
-        entries,
-        activeFilter,
-        deferredSearchQuery,
-        issueFlagsByEntryId,
-      ),
-    [entries, activeFilter, deferredSearchQuery, issueFlagsByEntryId],
-  );
+  const visibleEntries = useMemo(() => {
+    const filtered = filterEntries(
+      entries,
+      activeFilter,
+      deferredSearchQuery,
+      issueFlagsByEntryId,
+    );
+    return sortEntries(filtered, sortState);
+  }, [entries, activeFilter, deferredSearchQuery, issueFlagsByEntryId, sortState]);
+
+  function handleSortChange(column: SortColumn) {
+    setSortState((prev) => cycleSortState(prev, column));
+    setCurrentPage(0);
+  }
 
   const totalPages = Math.max(1, Math.ceil(visibleEntries.length / PAGE_SIZE));
   const safePage = Math.min(currentPage, totalPages - 1);
@@ -1629,6 +1643,7 @@ function App() {
           onSwitchToTable={() => void handleSwitchToTable()}
           onSwitchToRaw={() => void handleSwitchToRaw()}
           onThemeChange={(t) => void handleThemeChange(t)}
+          onOpenAbout={() => setIsAboutOpen(true)}
         />
         <QuickActionBar
           hasDocument={Boolean(history && fileMeta)}
@@ -1797,6 +1812,7 @@ function App() {
             totalPages={totalPages}
             searchQuery={searchQuery}
             activeFilter={activeFilter}
+            sortState={sortState}
             filterCounts={filterCounts}
             issueFlagsByEntryId={issueFlagsByEntryId}
             activeSelectedIds={activeSelectedIds}
@@ -1815,6 +1831,7 @@ function App() {
               setActiveFilter(f);
               setCurrentPage(0);
             }}
+            onSortChange={handleSortChange}
             onPageChange={setCurrentPage}
             onToggleSelectAllVisible={handleToggleSelectAllVisible}
             onToggleRowSelect={handleToggleRowSelect}
@@ -1928,6 +1945,8 @@ function App() {
           onClose={() => setIsDnsManagerOpen(false)}
         />
       )}
+
+      {isAboutOpen && <AboutDialog onClose={() => setIsAboutOpen(false)} />}
 
       {pendingUnsavedAction !== null && (
         <UnsavedChangesDialog

@@ -1,5 +1,8 @@
 import type { KeyboardEvent } from "react";
 import {
+  ArrowDown,
+  ArrowUp,
+  ArrowUpDown,
   Check,
   Pencil,
   RefreshCw,
@@ -34,6 +37,8 @@ import type {
   EntryIssueFlags,
   FilterCounts,
   QuickFilter,
+  SortColumn,
+  SortState,
 } from "@/entryFilters";
 import type { HostEntry, LookupMetadata, ValidationError } from "@/types";
 
@@ -53,6 +58,7 @@ export interface HostsTableProps {
   totalPages: number;
   searchQuery: string;
   activeFilter: QuickFilter;
+  sortState: SortState;
   filterCounts: FilterCounts;
   issueFlagsByEntryId: Map<string, EntryIssueFlags>;
   activeSelectedIds: Set<string>;
@@ -65,6 +71,7 @@ export interface HostsTableProps {
   relookupEntryId: string | null;
   onSearchChange: (q: string) => void;
   onFilterChange: (filter: QuickFilter) => void;
+  onSortChange: (column: SortColumn) => void;
   onPageChange: (page: number) => void;
   onToggleSelectAllVisible: () => void;
   onToggleRowSelect: (id: string) => void;
@@ -93,6 +100,7 @@ export function HostsTable({
   totalPages,
   searchQuery,
   activeFilter,
+  sortState,
   filterCounts,
   issueFlagsByEntryId,
   activeSelectedIds,
@@ -105,6 +113,7 @@ export function HostsTable({
   relookupEntryId,
   onSearchChange,
   onFilterChange,
+  onSortChange,
   onPageChange,
   onToggleSelectAllVisible,
   onToggleRowSelect,
@@ -248,10 +257,116 @@ export function HostsTable({
                     onCheckedChange={onToggleSelectAllVisible}
                   />
                 </TableHead>
-                <TableHead className="w-28">Status</TableHead>
-                <TableHead className="w-48">IP Address</TableHead>
-                <TableHead>Hostname</TableHead>
-                <TableHead>Comment</TableHead>
+                <TableHead
+                  className="w-28"
+                  aria-sort={
+                    sortState?.column === "status"
+                      ? sortState.direction === "asc"
+                        ? "ascending"
+                        : "descending"
+                      : "none"
+                  }
+                >
+                  <button
+                    type="button"
+                    aria-label="Sort by Status"
+                    onClick={() => onSortChange("status")}
+                    className="inline-flex cursor-pointer items-center gap-1 hover:text-foreground"
+                  >
+                    <span>Status</span>
+                    {sortState?.column === "status" ? (
+                      sortState.direction === "asc" ? (
+                        <ArrowUp className="h-3.5 w-3.5" />
+                      ) : (
+                        <ArrowDown className="h-3.5 w-3.5" />
+                      )
+                    ) : (
+                      <ArrowUpDown className="h-3.5 w-3.5 opacity-50" />
+                    )}
+                  </button>
+                </TableHead>
+                <TableHead
+                  className="w-48"
+                  aria-sort={
+                    sortState?.column === "ip"
+                      ? sortState.direction === "asc"
+                        ? "ascending"
+                        : "descending"
+                      : "none"
+                  }
+                >
+                  <button
+                    type="button"
+                    aria-label="Sort by IP Address"
+                    onClick={() => onSortChange("ip")}
+                    className="inline-flex cursor-pointer items-center gap-1 hover:text-foreground"
+                  >
+                    <span>IP Address</span>
+                    {sortState?.column === "ip" ? (
+                      sortState.direction === "asc" ? (
+                        <ArrowUp className="h-3.5 w-3.5" />
+                      ) : (
+                        <ArrowDown className="h-3.5 w-3.5" />
+                      )
+                    ) : (
+                      <ArrowUpDown className="h-3.5 w-3.5 opacity-50" />
+                    )}
+                  </button>
+                </TableHead>
+                <TableHead
+                  aria-sort={
+                    sortState?.column === "hostname"
+                      ? sortState.direction === "asc"
+                        ? "ascending"
+                        : "descending"
+                      : "none"
+                  }
+                >
+                  <button
+                    type="button"
+                    aria-label="Sort by Hostname"
+                    onClick={() => onSortChange("hostname")}
+                    className="inline-flex cursor-pointer items-center gap-1 hover:text-foreground"
+                  >
+                    <span>Hostname</span>
+                    {sortState?.column === "hostname" ? (
+                      sortState.direction === "asc" ? (
+                        <ArrowUp className="h-3.5 w-3.5" />
+                      ) : (
+                        <ArrowDown className="h-3.5 w-3.5" />
+                      )
+                    ) : (
+                      <ArrowUpDown className="h-3.5 w-3.5 opacity-50" />
+                    )}
+                  </button>
+                </TableHead>
+                <TableHead
+                  aria-sort={
+                    sortState?.column === "comment"
+                      ? sortState.direction === "asc"
+                        ? "ascending"
+                        : "descending"
+                      : "none"
+                  }
+                >
+                  <button
+                    type="button"
+                    aria-label="Sort by Comment"
+                    onClick={() => onSortChange("comment")}
+                    className="inline-flex cursor-pointer items-center gap-1 hover:text-foreground"
+                  >
+                    <span>Comment</span>
+                    {sortState?.column === "comment" ? (
+                      sortState.direction === "asc" ? (
+                        <ArrowUp className="h-3.5 w-3.5" />
+                      ) : (
+                        <ArrowDown className="h-3.5 w-3.5" />
+                      )
+                    ) : (
+                      <ArrowUpDown className="h-3.5 w-3.5 opacity-50" />
+                    )}
+                  </button>
+                </TableHead>
                 <TableHead className="w-56 text-right">Actions</TableHead>
               </TableRow>
             </TableHeader>
