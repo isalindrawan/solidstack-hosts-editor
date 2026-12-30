@@ -12,7 +12,7 @@
   "app": {
     "windows": [
       {
-        "title": "Windows Hosts Editor",
+        "title": "SolidStack Hosts Editor",
         "width": 1080,
         "height": 720,
         "minWidth": 680,
