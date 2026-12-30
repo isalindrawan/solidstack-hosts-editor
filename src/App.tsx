@@ -1,9 +1,7 @@
-import { useEffect, useRef, useState } from "react";
-import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
-import { Button } from "@/components/ui/button";
+import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { AppMenubar } from "@/components/AppMenubar";
 import { QuickActionBar } from "@/components/QuickActionBar";
-import { HostsCodeEditor } from "@/components/HostsCodeEditor";
+import { StatusBanners } from "@/components/StatusBanners";
 import { HostsTable } from "@/components/HostsTable";
 import { AddEntryDialog } from "@/components/dialogs/AddEntryDialog";
 import { AddFromUrlDialog } from "@/components/dialogs/AddFromUrlDialog";
@@ -31,6 +29,12 @@ import {
 import { useTableSelection } from "@/hooks/useTableSelection";
 import { PAGE_SIZE } from "@/constants/editor";
 import type { FeedbackBanner } from "@/types/editorState";
+
+const HostsCodeEditor = lazy(() =>
+  import("@/components/HostsCodeEditor").then((m) => ({
+    default: m.HostsCodeEditor,
+  })),
+);
 
 function App() {
   const [statusNotice, setStatusNotice] = useState<FeedbackBanner | null>(null);
@@ -370,136 +374,42 @@ function App() {
       </header>
 
       <main className="mx-auto flex w-full max-w-[1400px] flex-1 flex-col gap-3 p-4">
-        {loading && (
-          <div
-            className="rounded-lg border bg-card p-6 text-center text-sm text-muted-foreground"
-            role="status"
-          >
-            Loading hosts file...
-          </div>
-        )}
-
-        {!loading && error && (
-          <Alert variant="destructive" role="alert">
-            <div>
-              <AlertTitle>Unable to load hosts file</AlertTitle>
-              <AlertDescription>{error}</AlertDescription>
-            </div>
-          </Alert>
-        )}
-
-        {!loading && !error && feedbackBanner && (
-          <Alert
-            variant={
-              feedbackBanner.kind === "error" ? "destructive" : "success"
-            }
-            role={feedbackBanner.kind === "error" ? "alert" : "status"}
-          >
-            <AlertDescription>{feedbackBanner.message}</AlertDescription>
-            <Button
-              type="button"
-              size="sm"
-              variant="outline"
-              onClick={dismissFeedbackBanner}
-            >
-              Dismiss
-            </Button>
-          </Alert>
-        )}
-
-        {!loading && !error && statusNotice && (
-          <Alert
-            variant={statusNotice.kind === "error" ? "destructive" : "success"}
-            role={statusNotice.kind === "error" ? "alert" : "status"}
-          >
-            <AlertDescription>{statusNotice.message}</AlertDescription>
-            <Button
-              type="button"
-              size="sm"
-              variant="outline"
-              aria-label="Dismiss notification"
-              onClick={() => setStatusNotice(null)}
-            >
-              Dismiss
-            </Button>
-          </Alert>
-        )}
-
-        {!loading &&
-          !error &&
-          (validationErrors.length > 0 ||
-            rawSyntaxErrors.length > 0 ||
-            saveError) && (
-            <Alert variant="destructive" role="alert">
-              <div className="space-y-1">
-                {rawSyntaxErrors.length > 0 ? (
-                  <>
-                    <AlertTitle>
-                      Raw text syntax error: fix {rawSyntaxErrors.length}{" "}
-                      malformed{" "}
-                      {rawSyntaxErrors.length === 1 ? "line" : "lines"}
-                    </AlertTitle>
-                    <AlertDescription>
-                      <ul className="list-disc pl-4 text-xs">
-                        {rawSyntaxErrors.map((err, index) => (
-                          <li key={`raw-${err.line}-${index}`}>
-                            Line {err.line}: {err.message}
-                          </li>
-                        ))}
-                      </ul>
-                    </AlertDescription>
-                  </>
-                ) : validationErrors.length > 0 ? (
-                  <>
-                    <AlertTitle>
-                      Save blocked: fix {validationErrors.length} validation{" "}
-                      {validationErrors.length === 1 ? "error" : "errors"}
-                    </AlertTitle>
-                    <AlertDescription>
-                      <ul className="list-disc pl-4 text-xs">
-                        {validationErrors.map((err, index) => (
-                          <li key={`${err.entryId}-${err.field}-${index}`}>
-                            {err.message}
-                          </li>
-                        ))}
-                      </ul>
-                    </AlertDescription>
-                  </>
-                ) : (
-                  <>
-                    <AlertTitle>Unable to save hosts file</AlertTitle>
-                    <AlertDescription>{saveError}</AlertDescription>
-                  </>
-                )}
-              </div>
-            </Alert>
-          )}
-
-        {!loading && !error && cleanupNotice && (
-          <Alert variant="default" role="status">
-            <AlertDescription>{cleanupNotice}</AlertDescription>
-            <Button
-              type="button"
-              size="sm"
-              variant="outline"
-              onClick={dismissCleanupNotice}
-            >
-              Dismiss
-            </Button>
-          </Alert>
-        )}
+        <StatusBanners
+          loading={loading}
+          error={error}
+          feedbackBanner={feedbackBanner}
+          onDismissFeedbackBanner={dismissFeedbackBanner}
+          statusNotice={statusNotice}
+          onDismissStatusNotice={() => setStatusNotice(null)}
+          validationErrors={validationErrors}
+          rawSyntaxErrors={rawSyntaxErrors}
+          saveError={saveError}
+          cleanupNotice={cleanupNotice}
+          onDismissCleanupNotice={dismissCleanupNotice}
+        />
 
         {!loading && !error && history && viewMode === "raw" && (
-          <HostsCodeEditor
-            value={rawText}
-            onChange={(nextValue) => {
-              setRawText(nextValue);
-              if (rawSyntaxErrors.length > 0) setRawSyntaxErrors([]);
-              if (saveError) setSaveError(null);
-            }}
-            resolvedTheme={resolvedTheme}
-            syntaxErrors={rawSyntaxErrors}
-          />
+          <Suspense
+            fallback={
+              <div
+                className="rounded-lg border bg-card p-6 text-center text-sm text-muted-foreground"
+                role="status"
+              >
+                Loading editor...
+              </div>
+            }
+          >
+            <HostsCodeEditor
+              value={rawText}
+              onChange={(nextValue) => {
+                setRawText(nextValue);
+                if (rawSyntaxErrors.length > 0) setRawSyntaxErrors([]);
+                if (saveError) setSaveError(null);
+              }}
+              resolvedTheme={resolvedTheme}
+              syntaxErrors={rawSyntaxErrors}
+            />
+          </Suspense>
         )}
 
         {!loading && !error && history && viewMode === "table" && (
