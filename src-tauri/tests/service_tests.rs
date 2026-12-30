@@ -2092,3 +2092,64 @@ fn validate_doh_endpoint_matches_frontend_trailing_dot_rules() {
     assert!(validate_custom_dns_server(&make_doh("https://dns.example.com../dns-query")).is_err());
     assert!(validate_custom_dns_server(&make_doh("https://./dns-query")).is_err());
 }
+
+#[test]
+fn preview_duplicates_groups_only_identical_canonical_ip_and_hostname_pairs() {
+    let raw = concat!(
+        "# Header\r\n",
+        "172.67.147.43 en.example.com # first\r\n",
+        "172.67.147.43 EN.EXAMPLE.COM # exact dup\r\n",
+        "172.67.147.43 www.example.com # different subdomain allowed\r\n",
+        "104.21.1.1 en.example.com # conflicting IP untouched by dedup\r\n",
+        "0:0:0:0:0:0:0:1 ipv6.local\r\n",
+        "::1 ipv6.local # canonical IPv6 duplicate\r\n",
+    );
+    let doc = host_editor_lib::hosts::parse_hosts(raw);
+    let preview = host_editor_lib::hosts::preview_duplicates(&doc);
+
+    assert_eq!(preview.total_removed, 2);
+    assert_eq!(preview.groups.len(), 2);
+    assert_eq!(preview.groups[0].hostname, "en.example.com");
+    assert_eq!(preview.groups[0].survivor.comment.as_deref(), Some("exact dup"));
+    assert_eq!(preview.groups[1].hostname, "ipv6.local");
+    assert_eq!(preview.groups[1].survivor.ip, "::1");
+    let remaining: Vec<_> = preview.document.nodes.iter().filter_map(entry_tuple).collect();
+    assert_eq!(remaining.len(), 4);
+}
+
+#[test]
+fn preview_and_resolve_conflicts_separates_ip_families_and_supports_skip() {
+    let raw = concat!(
+        "127.0.0.1 localhost\r\n",
+        "::1 localhost\r\n",
+        "1.1.1.1 app.local # old\r\n",
+        "1.1.1.1 app.local # old dup\r\n",
+        "2.2.2.2 app.local # latest active\r\n",
+        "10.0.0.1 api.app.local\r\n",
+        "10.0.0.2 api.app.local\r\n",
+    );
+    let doc = host_editor_lib::hosts::parse_hosts(raw);
+    let preview = host_editor_lib::hosts::preview_conflicts(&doc);
+
+    assert_eq!(preview.groups.len(), 2);
+    assert_eq!(preview.groups[0].hostname, "app.local");
+    assert_eq!(preview.groups[0].default_canonical_ip, "2.2.2.2");
+    assert_eq!(preview.groups[0].options.len(), 2);
+
+    let result = host_editor_lib::hosts::resolve_conflicts(
+        &doc,
+        &[
+            host_editor_lib::hosts::ConflictResolutionChoice {
+                group_key: preview.groups[0].group_key.clone(),
+                chosen_canonical_ip: Some("1.1.1.1".to_string()),
+            },
+            host_editor_lib::hosts::ConflictResolutionChoice {
+                group_key: preview.groups[1].group_key.clone(),
+                chosen_canonical_ip: None,
+            },
+        ],
+    );
+    assert_eq!(result.removed_count, 2);
+    let remaining: Vec<_> = result.document.nodes.iter().filter_map(entry_tuple).collect();
+    assert_eq!(remaining.len(), 5);
+}

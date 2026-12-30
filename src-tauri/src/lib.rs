@@ -8,7 +8,10 @@ pub mod settings;
 use crate::backup::{BackupContent, BackupEntry};
 use crate::dns::{DnsLookupResult, DnsServer};
 use crate::flusher::DnsFlushResult;
-use crate::hosts::{DedupPreview, HostsDocument, ParseRawResult, UpsertResult};
+use crate::hosts::{
+    ConflictResolutionChoice, ConflictsPreview, DedupPreview, DuplicatesPreview, HostsDocument,
+    ParseRawResult, ResolveConflictsResult, UpsertResult,
+};
 use crate::service::{AppService, LoadedHosts, RestoredBackup, SaveError, SavedHosts};
 use crate::settings::AppSettings;
 use std::path::PathBuf;
@@ -82,6 +85,31 @@ fn preview_deduplication(
 }
 
 #[tauri::command]
+fn preview_duplicates(
+    document: HostsDocument,
+    state: State<'_, AppService>,
+) -> DuplicatesPreview {
+    state.preview_duplicates(&document)
+}
+
+#[tauri::command]
+fn preview_conflicts(
+    document: HostsDocument,
+    state: State<'_, AppService>,
+) -> ConflictsPreview {
+    state.preview_conflicts(&document)
+}
+
+#[tauri::command]
+fn resolve_conflicts(
+    document: HostsDocument,
+    choices: Vec<ConflictResolutionChoice>,
+    state: State<'_, AppService>,
+) -> ResolveConflictsResult {
+    state.resolve_conflicts(&document, &choices)
+}
+
+#[tauri::command]
 fn load_settings(state: State<'_, AppService>) -> Result<AppSettings, String> {
     state.load_settings()
 }
@@ -140,6 +168,9 @@ pub fn run() {
             flush_dns,
             upsert_host_entry,
             preview_deduplication,
+            preview_duplicates,
+            preview_conflicts,
+            resolve_conflicts,
             load_settings,
             save_settings,
             list_dns_presets,

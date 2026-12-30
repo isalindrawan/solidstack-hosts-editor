@@ -5,8 +5,10 @@ use crate::dns::{
 };
 use crate::flusher::{DnsFlushResult, DnsFlusher, WindowsDnsFlusher};
 use crate::hosts::{
-    parse_hosts, parse_raw_hosts, preview_deduplication, serialize_hosts, upsert_entry,
-    validate_document, DedupPreview, HostsDocument, ParseRawResult, UpsertResult, ValidationError,
+    parse_hosts, parse_raw_hosts, preview_conflicts, preview_deduplication, preview_duplicates,
+    resolve_conflicts, serialize_hosts, upsert_entry, validate_document, ConflictResolutionChoice,
+    ConflictsPreview, DedupPreview, DuplicatesPreview, HostsDocument, ParseRawResult,
+    ResolveConflictsResult, UpsertResult, ValidationError,
 };
 use crate::settings::AppSettings;
 use serde::{Deserialize, Serialize};
@@ -257,6 +259,22 @@ impl AppService {
 
     pub fn preview_deduplication(&self, document: &HostsDocument) -> DedupPreview {
         preview_deduplication(document)
+    }
+
+    pub fn preview_duplicates(&self, document: &HostsDocument) -> DuplicatesPreview {
+        preview_duplicates(document)
+    }
+
+    pub fn preview_conflicts(&self, document: &HostsDocument) -> ConflictsPreview {
+        preview_conflicts(document)
+    }
+
+    pub fn resolve_conflicts(
+        &self,
+        document: &HostsDocument,
+        choices: &[ConflictResolutionChoice],
+    ) -> ResolveConflictsResult {
+        resolve_conflicts(document, choices)
     }
 
     pub fn list_dns_presets(&self) -> Vec<DnsServer> {

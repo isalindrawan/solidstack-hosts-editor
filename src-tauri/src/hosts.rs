@@ -104,6 +104,337 @@ pub struct DedupPreview {
     pub document: HostsDocument,
 }
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash)]
+#[serde(rename_all = "lowercase")]
+pub enum IpFamily {
+    Ipv4,
+    Ipv6,
+    Other,
+}
+
+impl IpFamily {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            IpFamily::Ipv4 => "ipv4",
+            IpFamily::Ipv6 => "ipv6",
+            IpFamily::Other => "other",
+        }
+    }
+}
+
+pub fn canonicalize_ip(ip: &str) -> (String, IpFamily) {
+    let trimmed = ip.trim();
+    match trimmed.parse::<IpAddr>() {
+        Ok(IpAddr::V4(v4)) => (v4.to_string(), IpFamily::Ipv4),
+        Ok(IpAddr::V6(v6)) => (v6.to_string(), IpFamily::Ipv6),
+        Err(_) => (trimmed.to_ascii_lowercase(), IpFamily::Other),
+    }
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum DuplicateRemovalReason {
+    ExactDuplicate,
+    DisabledShadow,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct DuplicateRemovedEntry {
+    pub entry: HostEntry,
+    pub reason: DuplicateRemovalReason,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct DuplicateGroup {
+    pub ip: String,
+    pub hostname: String,
+    pub survivor: HostEntry,
+    pub removed: Vec<DuplicateRemovedEntry>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct DuplicatesPreview {
+    pub groups: Vec<DuplicateGroup>,
+    pub total_removed: usize,
+    pub document: HostsDocument,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ConflictIpOption {
+    pub canonical_ip: String,
+    pub representative: HostEntry,
+    pub entry_ids: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ConflictGroup {
+    pub group_key: String,
+    pub hostname: String,
+    pub ip_family: IpFamily,
+    pub default_canonical_ip: String,
+    pub options: Vec<ConflictIpOption>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ConflictsPreview {
+    pub groups: Vec<ConflictGroup>,
+    pub total_conflicting_entries: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ConflictResolutionChoice {
+    pub group_key: String,
+    pub chosen_canonical_ip: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ResolveConflictsResult {
+    pub document: HostsDocument,
+    pub removed_count: usize,
+}
+
+pub fn preview_duplicates(document: &HostsDocument) -> DuplicatesPreview {
+    let mut group_order: Vec<((String, String), Vec<usize>)> = Vec::new();
+    let mut group_slots: HashMap<(String, String), usize> = HashMap::new();
+
+    for (idx, node) in document.nodes.iter().enumerate() {
+        if let HostsNode::Entry(entry) = node {
+            let (canonical_ip, _) = canonicalize_ip(&entry.ip);
+            let norm_host = normalize_hostname(&entry.hostname);
+            let key = (canonical_ip, norm_host);
+            if let Some(&slot) = group_slots.get(&key) {
+                group_order[slot].1.push(idx);
+            } else {
+                let slot = group_order.len();
+                group_slots.insert(key.clone(), slot);
+                group_order.push((key, vec![idx]));
+            }
+        }
+    }
+
+    let mut groups = Vec::new();
+    let mut removed_indices = HashSet::new();
+
+    for ((canonical_ip, hostname), indices) in group_order {
+        if indices.len() <= 1 {
+            continue;
+        }
+
+        let survivor_idx = indices
+            .iter()
+            .rev()
+            .copied()
+            .find(|&idx| matches!(&document.nodes[idx], HostsNode::Entry(e) if e.enabled))
+            .unwrap_or_else(|| *indices.last().unwrap());
+
+        let survivor = match &document.nodes[survivor_idx] {
+            HostsNode::Entry(entry) => entry.clone(),
+            _ => unreachable!("group indices only reference Entry nodes"),
+        };
+
+        let mut removed = Vec::with_capacity(indices.len() - 1);
+        for idx in indices {
+            if idx == survivor_idx {
+                continue;
+            }
+            removed_indices.insert(idx);
+            if let HostsNode::Entry(entry) = &document.nodes[idx] {
+                let reason = if survivor.enabled && !entry.enabled {
+                    DuplicateRemovalReason::DisabledShadow
+                } else {
+                    DuplicateRemovalReason::ExactDuplicate
+                };
+                removed.push(DuplicateRemovedEntry {
+                    entry: entry.clone(),
+                    reason,
+                });
+            }
+        }
+
+        groups.push(DuplicateGroup {
+            ip: canonical_ip,
+            hostname,
+            survivor,
+            removed,
+        });
+    }
+
+    let kept_nodes = document
+        .nodes
+        .iter()
+        .enumerate()
+        .filter(|(idx, _)| !removed_indices.contains(idx))
+        .map(|(_, node)| node.clone())
+        .collect();
+
+    DuplicatesPreview {
+        groups,
+        total_removed: removed_indices.len(),
+        document: HostsDocument { nodes: kept_nodes },
+    }
+}
+
+pub fn preview_conflicts(document: &HostsDocument) -> ConflictsPreview {
+    let mut group_order: Vec<((String, IpFamily), Vec<usize>)> = Vec::new();
+    let mut group_slots: HashMap<(String, IpFamily), usize> = HashMap::new();
+
+    for (idx, node) in document.nodes.iter().enumerate() {
+        if let HostsNode::Entry(entry) = node {
+            let (_, family) = canonicalize_ip(&entry.ip);
+            let norm_host = normalize_hostname(&entry.hostname);
+            let key = (norm_host, family);
+            if let Some(&slot) = group_slots.get(&key) {
+                group_order[slot].1.push(idx);
+            } else {
+                let slot = group_order.len();
+                group_slots.insert(key.clone(), slot);
+                group_order.push((key, vec![idx]));
+            }
+        }
+    }
+
+    let mut groups = Vec::new();
+    let mut total_conflicting_entries = 0;
+
+    for ((hostname, ip_family), indices) in group_order {
+        let mut ip_order: Vec<(String, Vec<usize>)> = Vec::new();
+        let mut ip_slots: HashMap<String, usize> = HashMap::new();
+
+        for &idx in &indices {
+            if let HostsNode::Entry(entry) = &document.nodes[idx] {
+                let (canonical_ip, _) = canonicalize_ip(&entry.ip);
+                if let Some(&slot) = ip_slots.get(&canonical_ip) {
+                    ip_order[slot].1.push(idx);
+                } else {
+                    let slot = ip_order.len();
+                    ip_slots.insert(canonical_ip.clone(), slot);
+                    ip_order.push((canonical_ip, vec![idx]));
+                }
+            }
+        }
+
+        if ip_order.len() <= 1 {
+            continue;
+        }
+
+        total_conflicting_entries += indices.len();
+
+        let default_idx = indices
+            .iter()
+            .rev()
+            .copied()
+            .find(|&idx| matches!(&document.nodes[idx], HostsNode::Entry(e) if e.enabled))
+            .unwrap_or_else(|| *indices.last().unwrap());
+
+        let default_canonical_ip = match &document.nodes[default_idx] {
+            HostsNode::Entry(entry) => canonicalize_ip(&entry.ip).0,
+            _ => unreachable!("group indices only reference Entry nodes"),
+        };
+
+        let mut options = Vec::with_capacity(ip_order.len());
+        for (canonical_ip, ip_indices) in ip_order {
+            let rep_idx = ip_indices
+                .iter()
+                .rev()
+                .copied()
+                .find(|&idx| matches!(&document.nodes[idx], HostsNode::Entry(e) if e.enabled))
+                .unwrap_or_else(|| *ip_indices.last().unwrap());
+
+            let representative = match &document.nodes[rep_idx] {
+                HostsNode::Entry(entry) => entry.clone(),
+                _ => unreachable!("ip indices only reference Entry nodes"),
+            };
+
+            let entry_ids = ip_indices
+                .iter()
+                .filter_map(|&idx| match &document.nodes[idx] {
+                    HostsNode::Entry(e) => Some(e.id.clone()),
+                    _ => None,
+                })
+                .collect();
+
+            options.push(ConflictIpOption {
+                canonical_ip,
+                representative,
+                entry_ids,
+            });
+        }
+
+        let group_key = format!("{}:{}", hostname, ip_family.as_str());
+        groups.push(ConflictGroup {
+            group_key,
+            hostname,
+            ip_family,
+            default_canonical_ip,
+            options,
+        });
+    }
+
+    ConflictsPreview {
+        groups,
+        total_conflicting_entries,
+    }
+}
+
+pub fn resolve_conflicts(
+    document: &HostsDocument,
+    choices: &[ConflictResolutionChoice],
+) -> ResolveConflictsResult {
+    let preview = preview_conflicts(document);
+    let choice_map: HashMap<&str, Option<&str>> = choices
+        .iter()
+        .map(|c| (c.group_key.as_str(), c.chosen_canonical_ip.as_deref()))
+        .collect();
+
+    let mut removed_ids: HashSet<String> = HashSet::new();
+
+    for group in &preview.groups {
+        let Some(Some(chosen_raw)) = choice_map.get(group.group_key.as_str()) else {
+            continue;
+        };
+        let (chosen_canonical, _) = canonicalize_ip(chosen_raw);
+        let Some(chosen_option) = group
+            .options
+            .iter()
+            .find(|opt| opt.canonical_ip == chosen_canonical)
+        else {
+            continue;
+        };
+
+        let survivor_id = &chosen_option.representative.id;
+        for opt in &group.options {
+            for id in &opt.entry_ids {
+                if id != survivor_id {
+                    removed_ids.insert(id.clone());
+                }
+            }
+        }
+    }
+
+    let kept_nodes = document
+        .nodes
+        .iter()
+        .filter(|node| match node {
+            HostsNode::Entry(e) => !removed_ids.contains(&e.id),
+            _ => true,
+        })
+        .cloned()
+        .collect();
+
+    ResolveConflictsResult {
+        document: HostsDocument { nodes: kept_nodes },
+        removed_count: removed_ids.len(),
+    }
+}
+
 pub fn preview_deduplication(document: &HostsDocument) -> DedupPreview {
     let mut group_order: Vec<(String, Vec<usize>)> = Vec::new();
     let mut group_slots: HashMap<String, usize> = HashMap::new();
