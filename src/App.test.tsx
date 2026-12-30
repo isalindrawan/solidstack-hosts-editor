@@ -3568,7 +3568,7 @@ describe("App (v2 Redesign: Export, Backup, Import, Resolve Conflicts & Guardrai
     expect(screen.queryByText(/unsaved changes/i)).not.toBeInTheDocument();
   });
 
-  it("opens About dialog from Menubar with SolidStack Host Editor metadata and falls back to window.open when opener IPC fails", async () => {
+  it("opens About dialog from Menubar with SolidStack Hosts Editor metadata and falls back to window.open when opener IPC fails", async () => {
     const openSpy = vi.spyOn(window, "open").mockImplementation(() => null);
     try {
       mockIPC((cmd) => {
@@ -3584,8 +3584,10 @@ describe("App (v2 Redesign: Export, Backup, Import, Resolve Conflicts & Guardrai
       expect(await screen.findByText("localhost")).toBeInTheDocument();
 
       fireEvent.click(screen.getByRole("button", { name: /^about$/i }));
-      const dialog = await screen.findByRole("dialog", { name: /about/i });
-      expect(dialog).toHaveTextContent("SolidStack Host Editor");
+      const dialog = await screen.findByRole("dialog", {
+        name: /solidstack hosts editor/i,
+      });
+      expect(dialog).toHaveTextContent("SolidStack Hosts Editor");
       expect(dialog).toHaveTextContent("0.1.0");
       expect(dialog).toHaveTextContent("Faisal Indrawan");
       expect(dialog).toHaveTextContent("github.com/isalindrawan");

@@ -1,7 +1,7 @@
 fn main() {
     #[cfg(windows)]
     {
-        // Embed the UAC manifest only into binary targets (`host-editor.exe`) so
+        // Embed the UAC manifest only into binary targets (`solidstack-hosts-editor.exe`) so
         // `cargo test` harnesses can run from non-elevated developer shells.
         let windows = tauri_build::WindowsAttributes::new_without_app_manifest();
         tauri_build::try_build(tauri_build::Attributes::new().windows_attributes(windows))

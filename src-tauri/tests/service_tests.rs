@@ -1,14 +1,14 @@
-use host_editor_lib::dns::{
+use solidstack_hosts_editor_lib::dns::{
     DEFAULT_DNS_SERVER_ID, DnsARecord, DnsProtocol, DnsResolver, DnsServer, builtin_dns_servers,
     decode_a_response, encode_a_query, extract_hostname_from_input, validate_custom_dns_server,
 };
-use host_editor_lib::flusher::DnsFlusher;
-use host_editor_lib::hosts::{
+use solidstack_hosts_editor_lib::flusher::DnsFlusher;
+use solidstack_hosts_editor_lib::hosts::{
     HostEntry, HostsNode, UpsertAction, ValidationField, parse_raw_hosts, serialize_hosts,
     upsert_entry,
 };
-use host_editor_lib::service::{AppService, SaveError};
-use host_editor_lib::settings::{AppSettings, ThemePreference};
+use solidstack_hosts_editor_lib::service::{AppService, SaveError};
+use solidstack_hosts_editor_lib::settings::{AppSettings, ThemePreference};
 use std::collections::HashMap;
 use std::fs;
 use std::path::PathBuf;
@@ -54,7 +54,7 @@ impl TempDir {
     fn new(prefix: &str) -> Self {
         let id = TEST_DIR_COUNTER.fetch_add(1, Ordering::Relaxed);
         let path = std::env::temp_dir().join(format!(
-            "host-editor-test-{}-{}-{}",
+            "solidstack-hosts-editor-test-{}-{}-{}",
             prefix,
             std::process::id(),
             id
@@ -770,7 +770,7 @@ fn backup_rotation_retains_at_most_20_newest_backups() {
 
     // 25 overwrites -> backs up v0..v24
     for i in 1..=25 {
-        let doc = host_editor_lib::hosts::parse_hosts(&format!("127.0.0.1\tv{i}.local\r\n"));
+        let doc = solidstack_hosts_editor_lib::hosts::parse_hosts(&format!("127.0.0.1\tv{i}.local\r\n"));
         service
             .save_hosts(hosts_path.clone(), &doc, Some(false))
             .expect("save iteration");
@@ -822,7 +822,7 @@ fn restore_backup_restores_contents_and_rejects_invalid_backup_id() {
     let service = AppService::with_flusher(hosts_path.clone(), app_data, flusher.clone());
 
     // Overwrite with v2 -> creates backup of v1
-    let doc_v2 = host_editor_lib::hosts::parse_hosts("10.0.0.2\tv2.local\r\n");
+    let doc_v2 = solidstack_hosts_editor_lib::hosts::parse_hosts("10.0.0.2\tv2.local\r\n");
     let saved = service
         .save_hosts(hosts_path.clone(), &doc_v2, Some(false))
         .expect("save v2");
@@ -1760,7 +1760,7 @@ fn lookup_dns_does_not_trust_client_builtin_flag_and_enforces_authoritative_pres
 
 #[test]
 fn udp_dns_resolver_filters_rogue_senders_and_uses_non_sequential_tx_ids() {
-    use host_editor_lib::dns::NativeDnsResolver;
+    use solidstack_hosts_editor_lib::dns::NativeDnsResolver;
     use std::net::UdpSocket;
     use std::thread;
     use std::time::Duration;
@@ -1900,8 +1900,8 @@ fn preview_duplicates_groups_only_identical_canonical_ip_and_hostname_pairs() {
         "0:0:0:0:0:0:0:1 ipv6.local\r\n",
         "::1 ipv6.local # canonical IPv6 duplicate\r\n",
     );
-    let doc = host_editor_lib::hosts::parse_hosts(raw);
-    let preview = host_editor_lib::hosts::preview_duplicates(&doc);
+    let doc = solidstack_hosts_editor_lib::hosts::parse_hosts(raw);
+    let preview = solidstack_hosts_editor_lib::hosts::preview_duplicates(&doc);
 
     assert_eq!(preview.total_removed, 2);
     assert_eq!(preview.groups.len(), 2);
@@ -1932,22 +1932,22 @@ fn preview_and_resolve_conflicts_separates_ip_families_and_supports_skip() {
         "10.0.0.1 api.app.local\r\n",
         "10.0.0.2 api.app.local\r\n",
     );
-    let doc = host_editor_lib::hosts::parse_hosts(raw);
-    let preview = host_editor_lib::hosts::preview_conflicts(&doc);
+    let doc = solidstack_hosts_editor_lib::hosts::parse_hosts(raw);
+    let preview = solidstack_hosts_editor_lib::hosts::preview_conflicts(&doc);
 
     assert_eq!(preview.groups.len(), 2);
     assert_eq!(preview.groups[0].hostname, "app.local");
     assert_eq!(preview.groups[0].default_canonical_ip, "2.2.2.2");
     assert_eq!(preview.groups[0].options.len(), 2);
 
-    let result = host_editor_lib::hosts::resolve_conflicts(
+    let result = solidstack_hosts_editor_lib::hosts::resolve_conflicts(
         &doc,
         &[
-            host_editor_lib::hosts::ConflictResolutionChoice {
+            solidstack_hosts_editor_lib::hosts::ConflictResolutionChoice {
                 group_key: preview.groups[0].group_key.clone(),
                 chosen_canonical_ip: Some("1.1.1.1".to_string()),
             },
-            host_editor_lib::hosts::ConflictResolutionChoice {
+            solidstack_hosts_editor_lib::hosts::ConflictResolutionChoice {
                 group_key: preview.groups[1].group_key.clone(),
                 chosen_canonical_ip: None,
             },
@@ -2054,7 +2054,7 @@ fn upsert_entry_preserves_dual_stack_ipv6_when_updating_ipv4() {
         "127.0.0.1\tlocalhost # ipv4\r\n",
         "::1\tlocalhost # ipv6\r\n",
     );
-    let doc = host_editor_lib::hosts::parse_hosts(raw);
+    let doc = solidstack_hosts_editor_lib::hosts::parse_hosts(raw);
 
     let result = upsert_entry(doc, "127.0.0.2", "localhost", None).expect("upsert ipv4");
     assert_eq!(result.action, UpsertAction::Updated);
@@ -2143,7 +2143,7 @@ fn save_hosts_rejects_newline_injection_in_blank_and_comment_nodes() {
     fs::write(&hosts_path, "127.0.0.1\tlocalhost\r\n").unwrap();
 
     let service = AppService::new(hosts_path.clone(), dir.path().join("appdata"));
-    let doc = host_editor_lib::hosts::HostsDocument {
+    let doc = solidstack_hosts_editor_lib::hosts::HostsDocument {
         nodes: vec![
             HostsNode::Comment {
                 raw: "# safe\r\n1.2.3.4 evil.com".to_string(),
@@ -2172,7 +2172,7 @@ fn save_hosts_rejects_newline_injection_in_blank_and_comment_nodes() {
 
 #[test]
 fn udp_dns_resolver_falls_back_to_tcp_when_response_is_truncated() {
-    use host_editor_lib::dns::NativeDnsResolver;
+    use solidstack_hosts_editor_lib::dns::NativeDnsResolver;
     use std::io::{Read, Write};
     use std::net::{TcpListener, UdpSocket};
     use std::thread;

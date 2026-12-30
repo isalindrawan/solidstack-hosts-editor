@@ -104,6 +104,7 @@ function App() {
     handleImportClick,
     handleConfirmImportMerge,
     handleConfirmImportReplace,
+    handleExitClick,
     handleUnsavedCancel,
     handleUnsavedDiscard,
     handleUnsavedSave,
@@ -343,6 +344,7 @@ function App() {
           onExport={() => void handleExportClick()}
           onBackupNow={() => void handleManualBackupClick()}
           onOpenRestore={handleOpenRestore}
+          onExit={() => void handleExitClick()}
           onUndo={handleUndo}
           onRedo={handleRedo}
           onOpenAdd={handleOpenAdd}

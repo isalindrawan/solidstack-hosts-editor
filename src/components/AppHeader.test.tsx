@@ -31,6 +31,7 @@ describe("AppMenubar & QuickActionBar", () => {
     onExport: vi.fn(),
     onBackupNow: vi.fn(),
     onOpenRestore: vi.fn(),
+    onExit: vi.fn(),
     onUndo: vi.fn(),
     onRedo: vi.fn(),
     onOpenAdd: vi.fn(),
@@ -50,7 +51,7 @@ describe("AppMenubar & QuickActionBar", () => {
     const onOpenAbout = vi.fn();
     render(<AppMenubar {...baseProps} onOpenAbout={onOpenAbout} />);
 
-    expect(screen.getByText("SolidStack Host Editor")).toBeInTheDocument();
+    expect(screen.getByText("SolidStack Hosts Editor")).toBeInTheDocument();
     expect(screen.getByRole("menuitem", { name: "File" })).toBeInTheDocument();
     expect(screen.getByRole("menuitem", { name: "Edit" })).toBeInTheDocument();
     expect(screen.getByRole("menuitem", { name: "Entries" })).toBeInTheDocument();
@@ -66,6 +67,22 @@ describe("AppMenubar & QuickActionBar", () => {
     expect(screen.getByText("System")).toBeInTheDocument();
     expect(screen.getByText("Unsaved changes")).toBeInTheDocument();
     expect(screen.getByText("4 entries")).toBeInTheDocument();
+  });
+
+  it("renders Exit at the bottom of the File menu and invokes onExit", () => {
+    const onExit = vi.fn();
+    render(<AppMenubar {...baseProps} onExit={onExit} />);
+
+    const fileTrigger = screen.getByRole("menuitem", { name: "File" });
+    fireEvent.pointerDown(fileTrigger, { button: 0, ctrlKey: false });
+    fireEvent.click(fileTrigger);
+
+    const items = screen.getAllByRole("menuitem");
+    const lastItem = items[items.length - 1];
+    expect(lastItem).toHaveTextContent("Exit");
+
+    fireEvent.click(lastItem);
+    expect(onExit).toHaveBeenCalledTimes(1);
   });
 
   it("invokes QuickActionBar callbacks and disables table-only buttons in raw view", () => {

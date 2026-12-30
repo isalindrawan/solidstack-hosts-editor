@@ -123,7 +123,7 @@ impl AppService {
         let app_data_dir = std::env::var_os("LOCALAPPDATA")
             .map(PathBuf::from)
             .unwrap_or_else(std::env::temp_dir)
-            .join("host-editor");
+            .join("solidstack-hosts-editor");
 
         Self::new(system_hosts_path, app_data_dir)
     }

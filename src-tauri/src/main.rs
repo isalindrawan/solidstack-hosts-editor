@@ -2,5 +2,5 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 fn main() {
-    host_editor_lib::run()
+    solidstack_hosts_editor_lib::run()
 }

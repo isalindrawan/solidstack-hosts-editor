@@ -89,7 +89,7 @@ pnpm tauri dev
 ```
 
 > [!NOTE]
-> When running `pnpm tauri dev`, Windows will prompt for UAC Administrator elevation because `host-editor.exe` embeds `src-tauri/app.manifest`.
+> When running `pnpm tauri dev`, Windows will prompt for UAC Administrator elevation because `solidstack-hosts-editor.exe` embeds `src-tauri/app.manifest`.
 
 ### Build Release Installer
 
@@ -115,8 +115,8 @@ Bundled installers (NSIS / MSI) are output to `src-tauri/target/release/bundle/`
 ## Data Storage & Security
 
 - **System hosts file:** `%SystemRoot%\System32\drivers\etc\hosts`
-- **Settings:** `%LOCALAPPDATA%\host-editor\settings.json` (theme preference, auto-flush DNS toggle, selected DNS server, custom DNS servers)
-- **Backups:** `%LOCALAPPDATA%\host-editor\backups\` (up to 20 timestamped `.bak` + `.meta.json` pairs; older backups are pruned automatically)
+- **Settings:** `%LOCALAPPDATA%\solidstack-hosts-editor\settings.json` (theme preference, auto-flush DNS toggle, selected DNS server, custom DNS servers)
+- **Backups:** `%LOCALAPPDATA%\solidstack-hosts-editor\backups\` (up to 20 timestamped `.bak` + `.meta.json` pairs; older backups are pruned automatically)
 - **Security hardening:**
   - Enforces a strict Content Security Policy (CSP) in the WebView.
   - Invokes `ipconfig.exe` via its absolute `%SystemRoot%\System32\ipconfig.exe` path rather than `PATH` lookup.
@@ -141,7 +141,7 @@ cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
 ```
 
 > [!TIP]
-> `src-tauri/build.rs` embeds the UAC `requireAdministrator` manifest into the `host-editor.exe` binary only, so `cargo test` runs cleanly from a normal non-elevated developer terminal.
+> `src-tauri/build.rs` embeds the UAC `requireAdministrator` manifest into the `solidstack-hosts-editor.exe` binary only, so `cargo test` runs cleanly from a normal non-elevated developer terminal.
 
 ---
 

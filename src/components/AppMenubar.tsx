@@ -8,6 +8,7 @@ import {
   GitCompareArrows,
   Globe,
   History,
+  LogOut,
   Plus,
   Redo2,
   RefreshCw,
@@ -61,6 +62,7 @@ export interface AppMenubarProps {
   onExport: () => void;
   onBackupNow: () => void;
   onOpenRestore: () => void;
+  onExit: () => void;
   onUndo: () => void;
   onRedo: () => void;
   onOpenAdd: () => void;
@@ -100,6 +102,7 @@ export function AppMenubar({
   onExport,
   onBackupNow,
   onOpenRestore,
+  onExit,
   onUndo,
   onRedo,
   onOpenAdd,
@@ -118,7 +121,7 @@ export function AppMenubar({
     <div className="flex flex-wrap items-center justify-between gap-3 border-b bg-card px-4 py-2">
       <div className="flex items-center gap-3">
         <span className="text-sm font-semibold tracking-tight">
-          SolidStack Host Editor
+          SolidStack Hosts Editor
         </span>
         <Menubar>
           <MenubarMenu>
@@ -173,6 +176,11 @@ export function AppMenubar({
               >
                 <History className="h-4 w-4" />
                 <span>Restore Backup...</span>
+              </MenubarItem>
+              <MenubarSeparator />
+              <MenubarItem onSelect={onExit} disabled={saving}>
+                <LogOut className="h-4 w-4" />
+                <span>Exit</span>
               </MenubarItem>
             </MenubarContent>
           </MenubarMenu>

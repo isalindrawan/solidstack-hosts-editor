@@ -99,6 +99,7 @@ export interface UseHostsDocumentResult {
   handleImportClick: () => Promise<void>;
   handleConfirmImportMerge: () => void;
   handleConfirmImportReplace: () => void;
+  handleExitClick: () => Promise<void>;
   handleUnsavedCancel: () => void;
   handleUnsavedDiscard: () => Promise<void>;
   handleUnsavedSave: () => Promise<void>;
@@ -545,6 +546,19 @@ export function useHostsDocument({
     setImportPreview(null);
   }, [commitDocument, history, importPreview, syncRawFromDocument, viewMode]);
 
+  /** Close the app window, prompting first if there are unsaved edits. */
+  const handleExitClick = useCallback(async () => {
+    if (isDirtyRef.current) {
+      setPendingUnsavedAction("close");
+      return;
+    }
+    try {
+      await getCurrentWindow().destroy();
+    } catch {
+      // Ignore if window API is unavailable.
+    }
+  }, []);
+
   /** Dismiss the unsaved-changes confirmation dialog without proceeding. */
   const handleUnsavedCancel = useCallback(() => {
     setPendingUnsavedAction(null);
@@ -631,6 +645,7 @@ export function useHostsDocument({
     handleImportClick,
     handleConfirmImportMerge,
     handleConfirmImportReplace,
+    handleExitClick,
     handleUnsavedCancel,
     handleUnsavedDiscard,
     handleUnsavedSave,
