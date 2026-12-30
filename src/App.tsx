@@ -1,13 +1,4 @@
-import {
-  useCallback,
-  useDeferredValue,
-  useEffect,
-  useMemo,
-  useRef,
-  useState,
-  type FormEvent,
-} from "react";
-import { getCurrentWindow } from "@tauri-apps/api/window";
+import { useEffect, useRef, useState } from "react";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { AppMenubar } from "@/components/AppMenubar";
@@ -24,137 +15,27 @@ import { AboutDialog } from "@/components/dialogs/AboutDialog";
 import { RestoreBackupDialog } from "@/components/dialogs/RestoreBackupDialog";
 import { UnsavedChangesDialog } from "@/components/dialogs/UnsavedChangesDialog";
 import { DnsServersDialog } from "@/components/dialogs/DnsServersDialog";
-import {
-  extractErrorMessage,
-  isValidationSaveError,
-} from "@/helpers/errorUtils";
-import {
-  documentsEqual,
-  getLookupMetaKey,
-  normalizeLineEndings,
-} from "@/helpers/hostsDocument";
-import {
-  computeFilterCounts,
-  cycleSortState,
-  filterEntries,
-  getEntryIssueFlagsMap,
-  mergeImportedDocument,
-  sortEntries,
-} from "@/helpers/hostsFilters";
-import { listDnsPresets, lookupDnsSingle } from "@/services/dnsService";
-import {
-  exportHosts,
-  loadHosts,
-  openHostsFileDialog,
-  parseRawHosts,
-  readHostsForImport,
-  saveHosts,
-  saveHostsFileDialog,
-  serializeHosts,
-  upsertHostEntry,
-} from "@/services/hostsService";
+import { extractErrorMessage } from "@/helpers/errorUtils";
+import { listDnsPresets } from "@/services/dnsService";
+import { loadHosts } from "@/services/hostsService";
 import { loadSettings } from "@/services/settingsService";
 import { useAppSettings } from "@/hooks/useAppSettings";
 import { useAppShortcuts } from "@/hooks/useAppShortcuts";
 import { useBackupRestore } from "@/hooks/useBackupRestore";
+import { useDnsLookup } from "@/hooks/useDnsLookup";
 import { useHostsCleanup } from "@/hooks/useHostsCleanup";
+import {
+  useHostsDocument,
+  type BeforeEditMutationOptions,
+} from "@/hooks/useHostsDocument";
+import { useTableSelection } from "@/hooks/useTableSelection";
 import { PAGE_SIZE } from "@/constants/editor";
-import type { DnsARecord, LookupMetadata } from "@/types/dnsApi";
-import type {
-  BulkReadyEntry,
-  DocumentHistory,
-  EditDraft,
-  EditorView,
-  FeedbackBanner,
-  FileMeta,
-  IpPickerState,
-  PendingUnsavedAction,
-  QuickFilter,
-  SortColumn,
-  SortState,
-} from "@/types/editorState";
-import type {
-  HostEntry,
-  HostsDocument,
-  ImportHostsPreview,
-  LoadedHosts,
-  RawSyntaxError,
-  ValidationError,
-} from "@/types/hostsApi";
+import type { FeedbackBanner } from "@/types/editorState";
 
 function App() {
-  const [fileMeta, setFileMeta] = useState<FileMeta | null>(null);
-  const [savedDocument, setSavedDocument] = useState<HostsDocument | null>(
-    null,
-  );
-  const [history, setHistory] = useState<DocumentHistory | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
   const [statusNotice, setStatusNotice] = useState<FeedbackBanner | null>(null);
   const [isDnsManagerOpen, setIsDnsManagerOpen] = useState(false);
-  const [lookupMetaByEntryId, setLookupMetaByEntryId] = useState<
-    Record<string, LookupMetadata>
-  >({});
-  const [feedbackBanner, setFeedbackBanner] = useState<FeedbackBanner | null>(
-    null,
-  );
-
-  const [editDraft, setEditDraft] = useState<EditDraft | null>(null);
-  const [isAddOpen, setIsAddOpen] = useState(false);
-  const [addIp, setAddIp] = useState("");
-  const [addHostname, setAddHostname] = useState("");
-  const [addComment, setAddComment] = useState("");
-  const [addError, setAddError] = useState<string | null>(null);
-  const [submittingAdd, setSubmittingAdd] = useState(false);
-
-  const [isUrlModalOpen, setIsUrlModalOpen] = useState(false);
-  const [urlModalMode, setUrlModalMode] = useState<"single" | "bulk">("single");
-  const [urlInput, setUrlInput] = useState("");
-  const [urlLookupLoading, setUrlLookupLoading] = useState(false);
-  const [bulkApplying, setBulkApplying] = useState(false);
-  const [urlLookupError, setUrlLookupError] = useState<string | null>(null);
-  const [ipPicker, setIpPicker] = useState<IpPickerState | null>(null);
-  const [relookupEntryId, setRelookupEntryId] = useState<string | null>(null);
-
-  const [saving, setSaving] = useState(false);
-  const [validationErrors, setValidationErrors] = useState<ValidationError[]>(
-    [],
-  );
-  const [saveError, setSaveError] = useState<string | null>(null);
-  const [pendingUnsavedAction, setPendingUnsavedAction] =
-    useState<PendingUnsavedAction | null>(null);
-
-  const [importPreview, setImportPreview] = useState<ImportHostsPreview | null>(
-    null,
-  );
   const [isAboutOpen, setIsAboutOpen] = useState(false);
-
-  const [searchQuery, setSearchQuery] = useState("");
-  const deferredSearchQuery = useDeferredValue(searchQuery);
-  const [activeFilter, setActiveFilter] = useState<QuickFilter>("all");
-  const [sortState, setSortState] = useState<SortState>(null);
-  const [currentPage, setCurrentPage] = useState(0);
-  const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
-
-  const [viewMode, setViewMode] = useState<EditorView>("table");
-  const [rawText, setRawText] = useState("");
-  const [rawBaselineText, setRawBaselineText] = useState("");
-  const [rawSyntaxErrors, setRawSyntaxErrors] = useState<RawSyntaxError[]>([]);
-  const [syncingView, setSyncingView] = useState(false);
-
-  const hasRawEdits = viewMode === "raw" && rawText !== rawBaselineText;
-  const isDocumentDirty = useMemo(
-    () =>
-      Boolean(
-        history &&
-          savedDocument &&
-          !documentsEqual(history.present, savedDocument),
-      ),
-    [history, savedDocument],
-  );
-  const isDirty = isDocumentDirty || hasRawEdits;
-  const isDirtyRef = useRef(isDirty);
-  isDirtyRef.current = isDirty;
 
   const {
     themePreference,
@@ -174,7 +55,113 @@ function App() {
     handleFlushDns,
   } = useAppSettings({ onStatusNotice: setStatusNotice });
 
-  const commitDocumentRef = useRef<(next: HostsDocument) => void>(() => {});
+  const resetDependentStateRef = useRef<() => void>(() => {});
+  const dismissCleanupNoticeRef = useRef<() => void>(() => {});
+  const runRestoreActionRef = useRef<() => Promise<void>>(async () => {});
+  const beforeEditMutationRef = useRef<
+    (options?: BeforeEditMutationOptions) => void
+  >(() => {});
+
+  const {
+    fileMeta,
+    history,
+    loading,
+    setLoading,
+    error,
+    setError,
+    saving,
+    validationErrors,
+    saveError,
+    setSaveError,
+    pendingUnsavedAction,
+    setPendingUnsavedAction,
+    importPreview,
+    setImportPreview,
+    viewMode,
+    rawText,
+    setRawText,
+    rawSyntaxErrors,
+    setRawSyntaxErrors,
+    syncingView,
+    isDirty,
+    canUndo,
+    canRedo,
+    applyLoadedHosts,
+    commitDocument,
+    handleSwitchToRaw,
+    handleSwitchToTable,
+    handleUndo,
+    handleRedo,
+    handleSaveClick,
+    handleOpenClick,
+    handleSaveAsClick,
+    handleExportClick,
+    handleImportClick,
+    handleConfirmImportMerge,
+    handleConfirmImportReplace,
+    handleUnsavedCancel,
+    handleUnsavedDiscard,
+    handleUnsavedSave,
+    isAddOpen,
+    addIp,
+    setAddIp,
+    addHostname,
+    setAddHostname,
+    addComment,
+    setAddComment,
+    addError,
+    submittingAdd,
+    handleOpenAdd,
+    handleCloseAdd,
+    handleAddSubmit,
+  } = useHostsDocument({
+    autoFlushDns,
+    onStatusNotice: setStatusNotice,
+    onResetDependentState: () => resetDependentStateRef.current(),
+    onAfterCommit: () => dismissCleanupNoticeRef.current(),
+    onRunRestoreAction: () => runRestoreActionRef.current(),
+    onBeforeEditMutation: (options) => beforeEditMutationRef.current(options),
+  });
+
+  const currentDocument = history?.present ?? null;
+
+  const {
+    entries,
+    issueFlagsByEntryId,
+    filterCounts,
+    visibleEntries,
+    pagedEntries,
+    totalPages,
+    safePage,
+    searchQuery,
+    activeFilter,
+    sortState,
+    activeSelectedIds,
+    allVisibleSelected,
+    someVisibleSelected,
+    editDraft,
+    setEditDraft,
+    errorsByEntryId,
+    resetTableState,
+    handleSearchChange,
+    handleFilterChange,
+    handleSortChange,
+    setCurrentPage,
+    handleToggleRowSelect,
+    handleToggleSelectAllVisible,
+    clearSelection,
+    handleBulkSetEnabled,
+    handleBulkDelete,
+    handleToggleEntry,
+    handleDeleteEntry,
+    handleStartEdit,
+    handleSaveEdit,
+  } = useTableSelection({
+    currentDocument,
+    validationErrors,
+    onCommitDocument: commitDocument,
+  });
+
   const {
     duplicatesPreview,
     loadingDuplicates,
@@ -190,46 +177,41 @@ function App() {
     handleConfirmResolveConflicts,
     closeConflictsPreview,
   } = useHostsCleanup({
-    currentDocument: history?.present ?? null,
+    currentDocument,
     onBeforeCleanup: () => setEditDraft(null),
-    onCommitDocument: (next) => commitDocumentRef.current(next),
+    onCommitDocument: commitDocument,
     onError: setSaveError,
     onStatusNotice: setStatusNotice,
   });
 
-  const applyLoadedHosts = useCallback(
-    (loaded: LoadedHosts) => {
-      setFileMeta({
-        path: loaded.path,
-        isSystemHosts: loaded.isSystemHosts,
-      });
-      setSavedDocument(loaded.document);
-      setHistory({
-        past: [],
-        present: loaded.document,
-        future: [],
-      });
-      setEditDraft(null);
-      setSearchQuery("");
-      setActiveFilter("all");
-      setSortState(null);
-      setCurrentPage(0);
-      setSelectedIds(new Set());
-      clearCleanupState();
-      setImportPreview(null);
-      setLookupMetaByEntryId({});
-      setFeedbackBanner(null);
-      setValidationErrors([]);
-      setSaveError(null);
-      setError(null);
-      setViewMode("table");
-      const normalizedRaw = normalizeLineEndings(loaded.rawText);
-      setRawText(normalizedRaw);
-      setRawBaselineText(normalizedRaw);
-      setRawSyntaxErrors([]);
-    },
-    [clearCleanupState],
-  );
+  const {
+    lookupMetaByEntryId,
+    clearLookupMeta,
+    feedbackBanner,
+    dismissFeedbackBanner,
+    isUrlModalOpen,
+    urlModalMode,
+    setUrlModalMode,
+    urlInput,
+    setUrlInput,
+    urlLookupLoading,
+    bulkApplying,
+    urlLookupError,
+    ipPicker,
+    closeIpPicker,
+    relookupEntryId,
+    handleOpenUrlModal,
+    handleCloseUrlModal,
+    handleApplyBulkEntries,
+    handleUrlLookupSubmit,
+    handlePickIp,
+    handleRelookupRow,
+  } = useDnsLookup({
+    currentDocument,
+    selectedDnsServer,
+    onCommitDocument: commitDocument,
+    onBeforeOpenUrlModal: () => setEditDraft(null),
+  });
 
   const {
     backingUp,
@@ -256,17 +238,20 @@ function App() {
     onStatusNotice: setStatusNotice,
   });
 
-  const loadHostsFile = useCallback(
-    async (path?: string) => {
-      try {
-        const loaded = await loadHosts(path);
-        applyLoadedHosts(loaded);
-      } catch (err) {
-        setError(extractErrorMessage(err));
-      }
-    },
-    [applyLoadedHosts],
-  );
+  resetDependentStateRef.current = () => {
+    resetTableState();
+    clearCleanupState();
+    clearLookupMeta();
+    dismissFeedbackBanner();
+  };
+  dismissCleanupNoticeRef.current = dismissCleanupNotice;
+  runRestoreActionRef.current = performOpenRestore;
+  beforeEditMutationRef.current = (options) => {
+    setEditDraft(null);
+    if (options?.clearSelection) {
+      clearSelection();
+    }
+  };
 
   useEffect(() => {
     let active = true;
@@ -299,392 +284,7 @@ function App() {
     return () => {
       active = false;
     };
-  }, [applyLoadedHosts, hydrateSettings]);
-
-  useEffect(() => {
-    let unlisten: (() => void) | undefined;
-    let disposed = false;
-
-    async function registerCloseGuard() {
-      try {
-        const fn = await getCurrentWindow().onCloseRequested((event) => {
-          if (isDirtyRef.current) {
-            event.preventDefault();
-            setPendingUnsavedAction("close");
-          }
-        });
-        if (disposed) {
-          fn();
-        } else {
-          unlisten = fn;
-        }
-      } catch {
-        // Window API may be unavailable in non-Tauri environments.
-      }
-    }
-
-    registerCloseGuard();
-    return () => {
-      disposed = true;
-      if (unlisten) {
-        try {
-          void Promise.resolve(unlisten()).catch(() => {});
-        } catch {
-          // Ignore teardown errors when the Tauri event bridge is already closed.
-        }
-      }
-    };
-  }, []);
-
-  const commitDocument = useCallback(
-    (next: HostsDocument) => {
-      setValidationErrors([]);
-      setSaveError(null);
-      dismissCleanupNotice();
-      setHistory((prev) => {
-        if (!prev || documentsEqual(prev.present, next)) {
-          return prev;
-        }
-        return {
-          past: [...prev.past, prev.present],
-          present: next,
-          future: [],
-        };
-      });
-    },
-    [dismissCleanupNotice],
-  );
-  commitDocumentRef.current = commitDocument;
-
-  const syncRawFromDocument = useCallback(async (doc: HostsDocument) => {
-    try {
-      const serialized = normalizeLineEndings(await serializeHosts(doc));
-      setRawText(serialized);
-      setRawBaselineText(serialized);
-      setRawSyntaxErrors([]);
-    } catch (err) {
-      setSaveError(extractErrorMessage(err));
-    }
-  }, []);
-
-  const syncRawToDocument =
-    useCallback(async (): Promise<HostsDocument | null> => {
-      if (!history) return null;
-      if (viewMode !== "raw" || rawText === rawBaselineText) {
-        return history.present;
-      }
-
-      try {
-        const parsed = await parseRawHosts(rawText);
-        if (parsed.errors.length > 0) {
-          setRawSyntaxErrors(parsed.errors);
-          return null;
-        }
-        setRawSyntaxErrors([]);
-        setRawBaselineText(rawText);
-        commitDocument(parsed.document);
-        return parsed.document;
-      } catch (err) {
-        setSaveError(extractErrorMessage(err));
-        return null;
-      }
-    }, [commitDocument, history, rawBaselineText, rawText, viewMode]);
-
-  const handleSwitchToRaw = useCallback(async () => {
-    if (viewMode === "raw" || !history || syncingView) return;
-    setEditDraft(null);
-    setSaveError(null);
-    setSyncingView(true);
-    try {
-      const serialized = normalizeLineEndings(
-        await serializeHosts(history.present),
-      );
-      setRawText(serialized);
-      setRawBaselineText(serialized);
-      setRawSyntaxErrors([]);
-      setViewMode("raw");
-    } catch (err) {
-      setSaveError(extractErrorMessage(err));
-    } finally {
-      setSyncingView(false);
-    }
-  }, [history, syncingView, viewMode]);
-
-  const handleSwitchToTable = useCallback(async () => {
-    if (viewMode === "table" || !history || syncingView) return;
-    setSyncingView(true);
-    try {
-      const synced = await syncRawToDocument();
-      if (synced) {
-        setViewMode("table");
-      }
-    } finally {
-      setSyncingView(false);
-    }
-  }, [history, syncRawToDocument, syncingView, viewMode]);
-
-  const handleUndo = useCallback(() => {
-    if (!history) return;
-    if (viewMode === "raw" && hasRawEdits) {
-      setRawText(rawBaselineText);
-      setRawSyntaxErrors([]);
-      setSaveError(null);
-      return;
-    }
-    if (history.past.length === 0) return;
-    const previous = history.past[history.past.length - 1];
-    setEditDraft(null);
-    dismissCleanupNotice();
-    setValidationErrors([]);
-    setSaveError(null);
-    setRawSyntaxErrors([]);
-    setHistory({
-      past: history.past.slice(0, -1),
-      present: previous,
-      future: [history.present, ...history.future],
-    });
-    if (viewMode === "raw") {
-      void syncRawFromDocument(previous);
-    }
-  }, [
-    dismissCleanupNotice,
-    hasRawEdits,
-    history,
-    rawBaselineText,
-    syncRawFromDocument,
-    viewMode,
-  ]);
-
-  const handleRedo = useCallback(() => {
-    if (!history || history.future.length === 0) return;
-    const [next, ...rest] = history.future;
-    setEditDraft(null);
-    setValidationErrors([]);
-    setSaveError(null);
-    setRawSyntaxErrors([]);
-    setHistory({
-      past: [...history.past, history.present],
-      present: next,
-      future: rest,
-    });
-    if (viewMode === "raw") {
-      void syncRawFromDocument(next);
-    }
-  }, [history, syncRawFromDocument, viewMode]);
-
-  const performSave = useCallback(
-    async (targetPath: string): Promise<boolean> => {
-      if (!history || saving) return false;
-
-      setSaving(true);
-      setValidationErrors([]);
-      setSaveError(null);
-
-      try {
-        const docToSave = await syncRawToDocument();
-        if (!docToSave) {
-          return false;
-        }
-
-        const saved = await saveHosts(targetPath, docToSave, autoFlushDns);
-        setFileMeta({
-          path: saved.path,
-          isSystemHosts: saved.isSystemHosts,
-        });
-        setSavedDocument(docToSave);
-        if (viewMode === "raw") {
-          const normalizedSaved = normalizeLineEndings(saved.rawText);
-          setRawText(normalizedSaved);
-          setRawBaselineText(normalizedSaved);
-        }
-        if (saved.flushResult) {
-          setStatusNotice({
-            kind: saved.flushResult.success ? "success" : "error",
-            message: saved.flushResult.message,
-          });
-        }
-        return true;
-      } catch (err) {
-        if (isValidationSaveError(err)) {
-          setValidationErrors(err.errors);
-        } else {
-          setSaveError(extractErrorMessage(err));
-        }
-        return false;
-      } finally {
-        setSaving(false);
-      }
-    },
-    [autoFlushDns, history, saving, syncRawToDocument, viewMode],
-  );
-
-  const handleSaveClick = useCallback(() => {
-    if (!fileMeta) return;
-    void performSave(fileMeta.path);
-  }, [fileMeta, performSave]);
-
-  const performOpenDialog = useCallback(async () => {
-    try {
-      const selected = await openHostsFileDialog("Open Hosts File");
-      if (selected) {
-        await loadHostsFile(selected);
-      }
-    } catch (err) {
-      setSaveError(extractErrorMessage(err));
-    }
-  }, [loadHostsFile]);
-
-  const handleOpenClick = useCallback(() => {
-    if (isDirty) {
-      setPendingUnsavedAction("open");
-      return;
-    }
-    void performOpenDialog();
-  }, [isDirty, performOpenDialog]);
-
-  const handleSaveAsClick = useCallback(async () => {
-    if (!history || saving) return;
-    try {
-      const selected = await saveHostsFileDialog(
-        "Save Hosts File As",
-        fileMeta?.path,
-      );
-      if (selected) {
-        await performSave(selected);
-      }
-    } catch (err) {
-      setSaveError(extractErrorMessage(err));
-    }
-  }, [fileMeta, history, performSave, saving]);
-
-  const handleExportClick = useCallback(async () => {
-    if (!history || saving) return;
-    setValidationErrors([]);
-    setSaveError(null);
-
-    const docToExport = await syncRawToDocument();
-    if (!docToExport) return;
-
-    try {
-      const selected = await saveHostsFileDialog(
-        "Export Hosts File",
-        "hosts.txt",
-      );
-      if (!selected) return;
-
-      const exportedPath = await exportHosts(selected, docToExport);
-      setStatusNotice({
-        kind: "success",
-        message: `Exported hosts file to ${exportedPath}.`,
-      });
-    } catch (err) {
-      if (isValidationSaveError(err)) {
-        setValidationErrors(err.errors);
-      } else {
-        setSaveError(extractErrorMessage(err));
-      }
-    }
-  }, [history, saving, syncRawToDocument]);
-
-  const handleImportClick = useCallback(async () => {
-    if (!history || saving) return;
-    setSaveError(null);
-
-    const synced = await syncRawToDocument();
-    if (!synced) return;
-
-    try {
-      const selected = await openHostsFileDialog("Import Hosts File");
-      if (!selected) return;
-
-      const preview = await readHostsForImport(selected);
-      setImportPreview(preview);
-    } catch (err) {
-      setStatusNotice({
-        kind: "error",
-        message: extractErrorMessage(err),
-      });
-    }
-  }, [history, saving, syncRawToDocument]);
-
-  const handleConfirmImportMerge = useCallback(() => {
-    if (!history || !importPreview) return;
-    setEditDraft(null);
-    const merged = mergeImportedDocument(history.present, importPreview.document);
-    commitDocument(merged);
-    if (viewMode === "raw") {
-      void syncRawFromDocument(merged);
-    }
-    setStatusNotice({
-      kind: "success",
-      message: `Merged ${importPreview.entryCount} ${importPreview.entryCount === 1 ? "entry" : "entries"} from ${importPreview.path}.`,
-    });
-    setImportPreview(null);
-  }, [commitDocument, history, importPreview, syncRawFromDocument, viewMode]);
-
-  const handleConfirmImportReplace = useCallback(() => {
-    if (!history || !importPreview) return;
-    setEditDraft(null);
-    setSelectedIds(new Set());
-    commitDocument(importPreview.document);
-    if (viewMode === "raw") {
-      void syncRawFromDocument(importPreview.document);
-    }
-    setStatusNotice({
-      kind: "success",
-      message: `Replaced editor contents with ${importPreview.entryCount} ${importPreview.entryCount === 1 ? "entry" : "entries"} from ${importPreview.path}.`,
-    });
-    setImportPreview(null);
-  }, [commitDocument, history, importPreview, syncRawFromDocument, viewMode]);
-
-  const handleUnsavedCancel = useCallback(() => {
-    setPendingUnsavedAction(null);
-  }, []);
-
-  const handleUnsavedDiscard = useCallback(async () => {
-    const action = pendingUnsavedAction;
-    setPendingUnsavedAction(null);
-    if (action === "open") {
-      await performOpenDialog();
-    } else if (action === "restore") {
-      await performOpenRestore();
-    } else if (action === "close") {
-      try {
-        await getCurrentWindow().destroy();
-      } catch {
-        // Ignore if window API is unavailable.
-      }
-    }
-  }, [pendingUnsavedAction, performOpenDialog, performOpenRestore]);
-
-  const handleUnsavedSave = useCallback(async () => {
-    const action = pendingUnsavedAction;
-    if (!fileMeta) {
-      setPendingUnsavedAction(null);
-      return;
-    }
-    const ok = await performSave(fileMeta.path);
-    setPendingUnsavedAction(null);
-    if (!ok) return;
-
-    if (action === "open") {
-      await performOpenDialog();
-    } else if (action === "restore") {
-      await performOpenRestore();
-    } else if (action === "close") {
-      try {
-        await getCurrentWindow().destroy();
-      } catch {
-        // Ignore if window API is unavailable.
-      }
-    }
-  }, [
-    fileMeta,
-    pendingUnsavedAction,
-    performOpenDialog,
-    performOpenRestore,
-    performSave,
-  ]);
+  }, [applyLoadedHosts, hydrateSettings, setError, setLoading]);
 
   useAppShortcuts({
     isBlocked:
@@ -703,461 +303,6 @@ function App() {
     onUndo: handleUndo,
     onRedo: handleRedo,
   });
-
-  async function applyResolvedIp(
-    hostname: string,
-    record: DnsARecord,
-    serverName: string,
-  ): Promise<boolean> {
-    if (!history) return false;
-    try {
-      const result = await upsertHostEntry(
-        history.present,
-        record.ip,
-        hostname,
-        null,
-      );
-      commitDocument(result.document);
-      setLookupMetaByEntryId((prev) => ({
-        ...prev,
-        [getLookupMetaKey(
-          result.entry.id,
-          result.entry.ip,
-          result.entry.hostname,
-        )]: {
-          ttl: record.ttl,
-          serverName,
-          resolvedAt: new Date().toISOString(),
-        },
-      }));
-      const verb =
-        result.action === "added"
-          ? "Added"
-          : result.action === "reenabled"
-            ? "Re-enabled"
-            : "Updated";
-      setFeedbackBanner({
-        kind: "success",
-        message: `${verb} ${result.entry.hostname} → ${record.ip} (TTL ${record.ttl}s via ${serverName})`,
-      });
-      return true;
-    } catch (err) {
-      setFeedbackBanner({
-        kind: "error",
-        message: extractErrorMessage(err),
-      });
-      return false;
-    }
-  }
-
-  function applyRelookupIp(
-    entryId: string,
-    record: DnsARecord,
-    serverName: string,
-  ): boolean {
-    if (!history) return false;
-    const targetNode = history.present.nodes.find(
-      (node): node is HostEntry => node.kind === "entry" && node.id === entryId,
-    );
-    if (!targetNode) return false;
-
-    const nextNodes = history.present.nodes.map((node) =>
-      node.kind === "entry" && node.id === entryId
-        ? { ...node, ip: record.ip }
-        : node,
-    );
-    commitDocument({ nodes: nextNodes });
-    setLookupMetaByEntryId((prev) => ({
-      ...prev,
-      [getLookupMetaKey(targetNode.id, record.ip, targetNode.hostname)]: {
-        ttl: record.ttl,
-        serverName,
-        resolvedAt: new Date().toISOString(),
-      },
-    }));
-    setFeedbackBanner({
-      kind: "success",
-      message: `Updated ${targetNode.hostname} → ${record.ip} (TTL ${record.ttl}s via ${serverName})`,
-    });
-    return true;
-  }
-
-  function handleOpenUrlModal() {
-    setEditDraft(null);
-    setUrlModalMode("single");
-    setUrlInput("");
-    setUrlLookupError(null);
-    setIsUrlModalOpen(true);
-  }
-
-  function handleCloseUrlModal() {
-    if (bulkApplying) return;
-    setIsUrlModalOpen(false);
-    setUrlLookupError(null);
-  }
-
-  async function handleApplyBulkEntries(items: BulkReadyEntry[]) {
-    if (!history || items.length === 0 || bulkApplying) return;
-    setBulkApplying(true);
-    try {
-      let nextDoc = history.present;
-      let added = 0;
-      let updated = 0;
-      const newMeta: Record<string, LookupMetadata> = {};
-      const resolvedAt = new Date().toISOString();
-
-      for (const item of items) {
-        const result = await upsertHostEntry(
-          nextDoc,
-          item.record.ip,
-          item.hostname,
-          null,
-        );
-        nextDoc = result.document;
-        if (result.action === "added") {
-          added += 1;
-        } else {
-          updated += 1;
-        }
-        newMeta[
-          getLookupMetaKey(
-            result.entry.id,
-            result.entry.ip,
-            result.entry.hostname,
-          )
-        ] = {
-          ttl: item.record.ttl,
-          serverName: item.serverName,
-          resolvedAt,
-        };
-      }
-
-      commitDocument(nextDoc);
-      setLookupMetaByEntryId((prev) => ({ ...prev, ...newMeta }));
-      setIsUrlModalOpen(false);
-      const total = added + updated;
-      setFeedbackBanner({
-        kind: "success",
-        message: `Applied ${total} ${total === 1 ? "entry" : "entries"} (${added} added, ${updated} updated).`,
-      });
-    } catch (err) {
-      const message = extractErrorMessage(err);
-      setFeedbackBanner({
-        kind: "error",
-        message,
-      });
-      throw new Error(message);
-    } finally {
-      setBulkApplying(false);
-    }
-  }
-
-  async function handleUrlLookupSubmit(e: FormEvent) {
-    e.preventDefault();
-    if (!history || urlLookupLoading) return;
-
-    const trimmed = urlInput.trim();
-    if (!trimmed) {
-      setUrlLookupError("Enter a URL or domain name.");
-      return;
-    }
-
-    setUrlLookupLoading(true);
-    setUrlLookupError(null);
-    try {
-      const result = await lookupDnsSingle(trimmed, selectedDnsServer);
-
-      if (result.error || result.records.length === 0) {
-        setUrlLookupError(
-          result.error ?? "No IPv4 (A) records found for this hostname.",
-        );
-        return;
-      }
-
-      if (result.records.length === 1) {
-        const applied = await applyResolvedIp(
-          result.hostname,
-          result.records[0],
-          result.serverName,
-        );
-        if (applied) {
-          setIsUrlModalOpen(false);
-        }
-      } else {
-        setIsUrlModalOpen(false);
-        setIpPicker({
-          hostname: result.hostname,
-          serverName: result.serverName,
-          records: result.records,
-        });
-      }
-    } catch (err) {
-      setUrlLookupError(extractErrorMessage(err));
-    } finally {
-      setUrlLookupLoading(false);
-    }
-  }
-
-  async function handlePickIp(record: DnsARecord) {
-    if (!ipPicker) return;
-    const { hostname, serverName, targetEntryId } = ipPicker;
-    setIpPicker(null);
-    if (targetEntryId) {
-      applyRelookupIp(targetEntryId, record, serverName);
-    } else {
-      await applyResolvedIp(hostname, record, serverName);
-    }
-  }
-
-  async function handleRelookupRow(entry: HostEntry) {
-    if (!history || relookupEntryId !== null) return;
-    setRelookupEntryId(entry.id);
-    setFeedbackBanner(null);
-    try {
-      const result = await lookupDnsSingle(entry.hostname, selectedDnsServer);
-
-      if (result.error || result.records.length === 0) {
-        setFeedbackBanner({
-          kind: "error",
-          message: `Re-lookup failed for ${entry.hostname}: ${result.error ?? "No IPv4 (A) records found."}`,
-        });
-        return;
-      }
-
-      if (result.records.length === 1) {
-        applyRelookupIp(entry.id, result.records[0], result.serverName);
-      } else {
-        setIpPicker({
-          hostname: result.hostname,
-          serverName: result.serverName,
-          records: result.records,
-          targetEntryId: entry.id,
-        });
-      }
-    } catch (err) {
-      setFeedbackBanner({
-        kind: "error",
-        message: `Re-lookup failed for ${entry.hostname}: ${extractErrorMessage(err)}`,
-      });
-    } finally {
-      setRelookupEntryId(null);
-    }
-  }
-
-  function handleOpenAdd() {
-    setEditDraft(null);
-    setAddIp("");
-    setAddHostname("");
-    setAddComment("");
-    setAddError(null);
-    setIsAddOpen(true);
-  }
-
-  function handleCloseAdd() {
-    setIsAddOpen(false);
-    setAddError(null);
-  }
-
-  async function handleAddSubmit(e: FormEvent) {
-    e.preventDefault();
-    if (!history || submittingAdd) return;
-
-    const trimmedIp = addIp.trim();
-    const trimmedHostname = addHostname.trim();
-    if (!trimmedIp || !trimmedHostname) {
-      setAddError("IP address and hostname are required.");
-      return;
-    }
-
-    setSubmittingAdd(true);
-    setAddError(null);
-    try {
-      const result = await upsertHostEntry(
-        history.present,
-        trimmedIp,
-        trimmedHostname,
-        addComment.trim() || null,
-      );
-      commitDocument(result.document);
-      setIsAddOpen(false);
-    } catch (err) {
-      setAddError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setSubmittingAdd(false);
-    }
-  }
-
-  function handleToggleEntry(id: string) {
-    if (!history) return;
-    const nextNodes = history.present.nodes.map((node) =>
-      node.kind === "entry" && node.id === id
-        ? { ...node, enabled: !node.enabled }
-        : node,
-    );
-    commitDocument({ nodes: nextNodes });
-  }
-
-  function handleDeleteEntry(id: string) {
-    if (!history) return;
-    if (editDraft?.id === id) {
-      setEditDraft(null);
-    }
-    const nextNodes = history.present.nodes.filter(
-      (node) => !(node.kind === "entry" && node.id === id),
-    );
-    commitDocument({ nodes: nextNodes });
-  }
-
-  function handleStartEdit(entry: HostEntry) {
-    setEditDraft({
-      id: entry.id,
-      ip: entry.ip,
-      hostname: entry.hostname,
-      comment: entry.comment ?? "",
-    });
-  }
-
-  function handleSaveEdit() {
-    if (!history || !editDraft) return;
-    const ip = editDraft.ip.trim();
-    const hostname = editDraft.hostname.trim();
-    if (!ip || !hostname) return;
-
-    const comment = editDraft.comment.trim() || null;
-    const nextNodes = history.present.nodes.map((node) =>
-      node.kind === "entry" && node.id === editDraft.id
-        ? { ...node, ip, hostname, comment }
-        : node,
-    );
-    commitDocument({ nodes: nextNodes });
-    setEditDraft(null);
-  }
-
-  const entries: HostEntry[] = useMemo(
-    () =>
-      history
-        ? history.present.nodes.filter(
-            (node): node is HostEntry => node.kind === "entry",
-          )
-        : [],
-    [history],
-  );
-
-  const issueFlagsByEntryId = useMemo(
-    () => getEntryIssueFlagsMap(entries),
-    [entries],
-  );
-
-  const filterCounts = useMemo(
-    () => computeFilterCounts(entries, issueFlagsByEntryId),
-    [entries, issueFlagsByEntryId],
-  );
-
-  const visibleEntries = useMemo(() => {
-    const filtered = filterEntries(
-      entries,
-      activeFilter,
-      deferredSearchQuery,
-      issueFlagsByEntryId,
-    );
-    return sortEntries(filtered, sortState);
-  }, [entries, activeFilter, deferredSearchQuery, issueFlagsByEntryId, sortState]);
-
-  function handleSortChange(column: SortColumn) {
-    setSortState((prev) => cycleSortState(prev, column));
-    setCurrentPage(0);
-  }
-
-  const totalPages = Math.max(1, Math.ceil(visibleEntries.length / PAGE_SIZE));
-  const safePage = Math.min(currentPage, totalPages - 1);
-  const pagedEntries = useMemo(() => {
-    if (visibleEntries.length <= PAGE_SIZE) return visibleEntries;
-    const start = safePage * PAGE_SIZE;
-    return visibleEntries.slice(start, start + PAGE_SIZE);
-  }, [visibleEntries, safePage]);
-
-  const activeSelectedIds = useMemo(() => {
-    if (selectedIds.size === 0) return selectedIds;
-    const validIds = new Set(entries.map((e) => e.id));
-    const next = new Set<string>();
-    for (const id of selectedIds) {
-      if (validIds.has(id)) next.add(id);
-    }
-    return next;
-  }, [entries, selectedIds]);
-
-  const allVisibleSelected =
-    visibleEntries.length > 0 &&
-    visibleEntries.every((entry) => activeSelectedIds.has(entry.id));
-
-  const someVisibleSelected =
-    !allVisibleSelected &&
-    visibleEntries.some((entry) => activeSelectedIds.has(entry.id));
-
-  function handleToggleRowSelect(id: string) {
-    setSelectedIds((prev) => {
-      const next = new Set(prev);
-      if (next.has(id)) {
-        next.delete(id);
-      } else {
-        next.add(id);
-      }
-      return next;
-    });
-  }
-
-  function handleToggleSelectAllVisible() {
-    if (visibleEntries.length === 0) return;
-    setSelectedIds((prev) => {
-      const next = new Set(prev);
-      if (allVisibleSelected) {
-        for (const entry of visibleEntries) {
-          next.delete(entry.id);
-        }
-      } else {
-        for (const entry of visibleEntries) {
-          next.add(entry.id);
-        }
-      }
-      return next;
-    });
-  }
-
-  function handleBulkSetEnabled(enabled: boolean) {
-    if (!history || activeSelectedIds.size === 0) return;
-    const nextNodes = history.present.nodes.map((node) =>
-      node.kind === "entry" && activeSelectedIds.has(node.id)
-        ? { ...node, enabled }
-        : node,
-    );
-    commitDocument({ nodes: nextNodes });
-    setSelectedIds(new Set());
-  }
-
-  function handleBulkDelete() {
-    if (!history || activeSelectedIds.size === 0) return;
-    if (editDraft && activeSelectedIds.has(editDraft.id)) {
-      setEditDraft(null);
-    }
-    const nextNodes = history.present.nodes.filter(
-      (node) => !(node.kind === "entry" && activeSelectedIds.has(node.id)),
-    );
-    commitDocument({ nodes: nextNodes });
-    setSelectedIds(new Set());
-  }
-
-  const errorsByEntryId = useMemo(() => {
-    const map = new Map<string, ValidationError[]>();
-    for (const err of validationErrors) {
-      const list = map.get(err.entryId) ?? [];
-      list.push(err);
-      map.set(err.entryId, list);
-    }
-    return map;
-  }, [validationErrors]);
-
-  const canUndo = Boolean(history && (history.past.length > 0 || hasRawEdits));
-  const canRedo = Boolean(history && history.future.length > 0);
 
   return (
     <div className="flex min-h-screen flex-col bg-background text-foreground">
@@ -1255,7 +400,7 @@ function App() {
               type="button"
               size="sm"
               variant="outline"
-              onClick={() => setFeedbackBanner(null)}
+              onClick={dismissFeedbackBanner}
             >
               Dismiss
             </Button>
@@ -1378,19 +523,13 @@ function App() {
             lookupMetaByEntryId={lookupMetaByEntryId}
             selectedDnsServerName={selectedDnsServer.name}
             relookupEntryId={relookupEntryId}
-            onSearchChange={(q) => {
-              setSearchQuery(q);
-              setCurrentPage(0);
-            }}
-            onFilterChange={(f) => {
-              setActiveFilter(f);
-              setCurrentPage(0);
-            }}
+            onSearchChange={handleSearchChange}
+            onFilterChange={handleFilterChange}
             onSortChange={handleSortChange}
             onPageChange={setCurrentPage}
             onToggleSelectAllVisible={handleToggleSelectAllVisible}
             onToggleRowSelect={handleToggleRowSelect}
-            onClearSelection={() => setSelectedIds(new Set())}
+            onClearSelection={clearSelection}
             onBulkSetEnabled={handleBulkSetEnabled}
             onBulkDelete={handleBulkDelete}
             onToggleEntry={handleToggleEntry}
@@ -1486,7 +625,7 @@ function App() {
           serverName={ipPicker.serverName}
           records={ipPicker.records}
           onPickIp={(record) => void handlePickIp(record)}
-          onClose={() => setIpPicker(null)}
+          onClose={closeIpPicker}
         />
       )}
 
