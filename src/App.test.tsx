@@ -1,4 +1,5 @@
-import { render, screen, fireEvent, waitFor, within } from "@testing-library/react";
+import { act, render, screen, fireEvent, waitFor, within } from "@testing-library/react";
+import { EditorView } from "@codemirror/view";
 import { clearMocks, mockIPC, mockWindows } from "@tauri-apps/api/mocks";
 import { emit } from "@tauri-apps/api/event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -7,6 +8,66 @@ import { validateCustomDnsServerInput } from "./DnsServersDialog";
 import type { HostEntry, HostsDocument, LoadedHosts } from "./types";
 
 const SYSTEM_HOSTS_PATH = "C:\\Windows\\System32\\drivers\\etc\\hosts";
+
+async function clickMenuItem(menuName: string, itemPattern: RegExp) {
+  const trigger = screen.getByRole("menuitem", { name: menuName });
+  fireEvent.pointerDown(trigger, { button: 0, ctrlKey: false });
+  fireEvent.click(trigger);
+  const item = await screen.findByRole("menuitem", { name: itemPattern });
+  fireEvent.click(item);
+}
+
+async function clickMenuCheckbox(menuName: string, itemPattern: RegExp) {
+  const trigger = screen.getByRole("menuitem", { name: menuName });
+  fireEvent.pointerDown(trigger, { button: 0, ctrlKey: false });
+  fireEvent.click(trigger);
+  const item = await screen.findByRole("menuitemcheckbox", {
+    name: itemPattern,
+  });
+  fireEvent.click(item);
+  return item;
+}
+
+async function selectThemeFromMenu(themeLabel: "System" | "Light" | "Dark") {
+  const viewTrigger = screen.getByRole("menuitem", { name: "View" });
+  fireEvent.pointerDown(viewTrigger, { button: 0, ctrlKey: false });
+  fireEvent.click(viewTrigger);
+  const themeSubTrigger = await screen.findByRole("menuitem", {
+    name: /theme/i,
+  });
+  fireEvent.pointerMove(themeSubTrigger);
+  fireEvent.click(themeSubTrigger);
+  const radio = await screen.findByRole("menuitemradio", { name: themeLabel });
+  fireEvent.click(radio);
+}
+
+function switchViewTab(tabName: "Table View" | "Text View") {
+  const tab = screen.getByRole("tab", { name: tabName });
+  fireEvent.mouseDown(tab, { button: 0 });
+  fireEvent.click(tab);
+}
+
+function getCodeMirrorText(): string {
+  const textbox = screen.getByRole("textbox", {
+    name: /raw hosts file content/i,
+  });
+  const view = EditorView.findFromDOM(textbox);
+  if (!view) throw new Error("CodeMirror EditorView not found");
+  return view.state.doc.toString();
+}
+
+function setCodeMirrorText(nextText: string) {
+  const textbox = screen.getByRole("textbox", {
+    name: /raw hosts file content/i,
+  });
+  const view = EditorView.findFromDOM(textbox);
+  if (!view) throw new Error("CodeMirror EditorView not found");
+  act(() => {
+    view.dispatch({
+      changes: { from: 0, to: view.state.doc.length, insert: nextText },
+    });
+  });
+}
 
 function mockMatchMedia(prefersDark: boolean) {
   Object.defineProperty(window, "matchMedia", {
@@ -176,20 +237,22 @@ describe("App (Ticket 01: Startup, Hosts Table & Theme)", () => {
 
     await waitFor(() => {
       expect(document.documentElement.dataset.theme).toBe("dark");
+      expect(document.documentElement.classList.contains("dark")).toBe(true);
     });
 
-    const themeSelect = screen.getByLabelText(/theme/i);
-    fireEvent.change(themeSelect, { target: { value: "light" } });
+    await selectThemeFromMenu("Light");
 
     await waitFor(() => {
       expect(document.documentElement.dataset.theme).toBe("light");
+      expect(document.documentElement.classList.contains("dark")).toBe(false);
       expect(savedThemes).toContain("light");
     });
 
-    fireEvent.change(themeSelect, { target: { value: "dark" } });
+    await selectThemeFromMenu("Dark");
 
     await waitFor(() => {
       expect(document.documentElement.dataset.theme).toBe("dark");
+      expect(document.documentElement.classList.contains("dark")).toBe(true);
       expect(savedThemes).toContain("dark");
     });
   });
@@ -681,18 +744,18 @@ describe("App (Ticket 03: Save, Open, Save As, Validation & Unsaved-Changes Guar
     render(<App />);
     expect(await screen.findByText(SYSTEM_HOSTS_PATH)).toBeInTheDocument();
 
-    // Open another file
-    fireEvent.click(screen.getByRole("button", { name: /^open$/i }));
+    // Open another file via File -> Open...
+    await clickMenuItem("File", /open/i);
 
     expect(await screen.findByText(CUSTOM_HOSTS_PATH)).toBeInTheDocument();
     expect(screen.getByText("custom.local")).toBeInTheDocument();
     expect(screen.queryByText("localhost")).not.toBeInTheDocument();
 
-    // Edit entry, then Save As
+    // Edit entry, then File -> Save As...
     fireEvent.click(screen.getByRole("button", { name: /toggle custom\.local/i }));
     expect(screen.getByText(/unsaved changes/i)).toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole("button", { name: /^save as$/i }));
+    await clickMenuItem("File", /save as/i);
 
     expect(await screen.findByText("D:\\profiles\\exported-hosts")).toBeInTheDocument();
     expect(saveCalls).toHaveLength(1);
@@ -754,7 +817,7 @@ describe("App (Ticket 03: Save, Open, Save As, Validation & Unsaved-Changes Guar
     fireEvent.click(screen.getByRole("button", { name: /toggle localhost/i }));
 
     // Attempt Open -> confirmation dialog appears; choose Cancel
-    fireEvent.click(screen.getByRole("button", { name: /^open$/i }));
+    await clickMenuItem("File", /open/i);
     const cancelDialog = screen.getByRole("dialog", { name: /unsaved changes/i });
     fireEvent.click(within(cancelDialog).getByRole("button", { name: /^cancel$/i }));
 
@@ -763,7 +826,7 @@ describe("App (Ticket 03: Save, Open, Save As, Validation & Unsaved-Changes Guar
     expect(screen.getByText("localhost")).toBeInTheDocument();
 
     // Attempt Open again -> choose Save -> saves then opens new file
-    fireEvent.click(screen.getByRole("button", { name: /^open$/i }));
+    await clickMenuItem("File", /open/i);
     const saveDialog = screen.getByRole("dialog", { name: /unsaved changes/i });
     fireEvent.click(within(saveDialog).getByRole("button", { name: /^save$/i }));
 
@@ -773,7 +836,7 @@ describe("App (Ticket 03: Save, Open, Save As, Validation & Unsaved-Changes Guar
 
     // Dirty new file, attempt Open -> choose Discard -> opens without saving
     fireEvent.click(screen.getByRole("button", { name: /toggle opened\.local/i }));
-    fireEvent.click(screen.getByRole("button", { name: /^open$/i }));
+    await clickMenuItem("File", /open/i);
     const discardDialog = screen.getByRole("dialog", { name: /unsaved changes/i });
     fireEvent.click(within(discardDialog).getByRole("button", { name: /^discard$/i }));
 
@@ -955,14 +1018,14 @@ describe("App (Ticket 05: Search, Quick Filters & Multi-Select Bulk Actions)", (
     const allChip = screen.getByRole("button", { name: /^all\b/i });
     const activeChip = screen.getByRole("button", { name: /^active\b/i });
     const disabledChip = screen.getByRole("button", { name: /^disabled\b/i });
-    const dupesChip = screen.getByRole("button", {
-      name: /duplicates & conflicts/i,
-    });
+    const dupesChip = screen.getByRole("button", { name: /^duplicates\b/i });
+    const conflictsChip = screen.getByRole("button", { name: /^conflicts\b/i });
 
     expect(allChip).toHaveTextContent("5");
     expect(activeChip).toHaveTextContent("3");
     expect(disabledChip).toHaveTextContent("2");
-    expect(dupesChip).toHaveTextContent("4");
+    expect(dupesChip).toHaveTextContent("2");
+    expect(conflictsChip).toHaveTextContent("2");
 
     const localhostRow = screen.getByText("localhost").closest("tr")!;
     expect(within(localhostRow).queryByText(/duplicate|conflict/i)).not.toBeInTheDocument();
@@ -985,9 +1048,14 @@ describe("App (Ticket 05: Search, Quick Filters & Multi-Select Bulk Actions)", (
     expect(screen.getByText("API.EXAMPLE.COM")).toBeInTheDocument();
 
     fireEvent.click(dupesChip);
-    expect(screen.getAllByRole("row")).toHaveLength(5);
+    expect(screen.getAllByRole("row")).toHaveLength(3);
     expect(screen.queryByText("localhost")).not.toBeInTheDocument();
 
+    fireEvent.click(conflictsChip);
+    expect(screen.getAllByRole("row")).toHaveLength(3);
+    expect(screen.getByText("api.example.com")).toBeInTheDocument();
+
+    fireEvent.click(dupesChip);
     const searchInput = screen.getByRole("searchbox", { name: /search/i });
     fireEvent.change(searchInput, { target: { value: "cdn" } });
     expect(screen.getAllByRole("row")).toHaveLength(3);
@@ -995,7 +1063,8 @@ describe("App (Ticket 05: Search, Quick Filters & Multi-Select Bulk Actions)", (
     fireEvent.click(screen.getAllByRole("button", { name: /delete cdn\.local/i })[0]);
     expect(allChip).toHaveTextContent("4");
     expect(activeChip).toHaveTextContent("2");
-    expect(dupesChip).toHaveTextContent("2");
+    expect(dupesChip).toHaveTextContent("0");
+    expect(conflictsChip).toHaveTextContent("2");
   });
 
   it("selects only currently visible filtered rows with header checkbox and supports bulk Enable, Disable, Delete with single-step Undo/Redo", async () => {
@@ -1207,26 +1276,25 @@ describe("App (Ticket 07: Synchronized Raw Text View)", () => {
     render(<App />);
     expect(await screen.findByText("localhost")).toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole("button", { name: /raw text view/i }));
+    switchViewTab("Text View");
 
-    const textarea = (await screen.findByLabelText(
-      /raw hosts file content/i,
-    )) as HTMLTextAreaElement;
-    expect(textarea.value).toBe(
+    await screen.findByRole("textbox", { name: /raw hosts file content/i });
+    expect(getCodeMirrorText()).toBe(
       "# Header\n127.0.0.1\tlocalhost # loopback\n# 10.0.0.2\tstaging.local # paused\n",
     );
     expect(screen.queryByText(/unsaved changes/i)).not.toBeInTheDocument();
 
     const edited =
-      "# Header\r\n127.0.0.1\tlocalhost # loopback\r\n10.0.0.2\tstaging.local # resumed\r\n10.0.0.9\tapi.local # new\r\n";
-    fireEvent.change(textarea, { target: { value: edited } });
-    expect(screen.getByText(/unsaved changes/i)).toBeInTheDocument();
+      "# Header\n127.0.0.1\tlocalhost # loopback\n10.0.0.2\tstaging.local # resumed\n10.0.0.9\tapi.local # new\n";
+    setCodeMirrorText(edited);
+    expect(await screen.findByText(/unsaved changes/i)).toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole("button", { name: /table view/i }));
+    switchViewTab("Table View");
 
-    expect(await screen.findByText("api.local")).toBeInTheDocument();
-    expect(screen.getByText("10.0.0.9")).toBeInTheDocument();
-    expect(screen.getByText("resumed")).toBeInTheDocument();
+    const table = await screen.findByRole("table");
+    expect(within(table).getByText("api.local")).toBeInTheDocument();
+    expect(within(table).getByText("10.0.0.9")).toBeInTheDocument();
+    expect(within(table).getByText("resumed")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: /toggle staging\.local/i })).toHaveTextContent("Active");
   });
 
@@ -1237,23 +1305,19 @@ describe("App (Ticket 07: Synchronized Raw Text View)", () => {
     render(<App />);
     expect(await screen.findByText("localhost")).toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole("button", { name: /raw text view/i }));
-    const textarea = (await screen.findByLabelText(
-      /raw hosts file content/i,
-    )) as HTMLTextAreaElement;
+    switchViewTab("Text View");
+    await screen.findByRole("textbox", { name: /raw hosts file content/i });
 
-    fireEvent.change(textarea, {
-      target: {
-        value: "# Header\r\n999.0.0.1\tbad.local\r\n127.0.0.1\tlocalhost\r\n",
-      },
-    });
+    setCodeMirrorText("# Header\n999.0.0.1\tbad.local\n127.0.0.1\tlocalhost\n");
 
-    fireEvent.click(screen.getByRole("button", { name: /table view/i }));
+    switchViewTab("Table View");
 
     const alert = await screen.findByRole("alert");
     expect(alert).toHaveTextContent(/line 2/i);
     expect(alert).toHaveTextContent(/999\.0\.0\.1/i);
-    expect(screen.getByLabelText(/raw hosts file content/i)).toBeInTheDocument();
+    expect(
+      screen.getByRole("textbox", { name: /raw hosts file content/i }),
+    ).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: /^save$/i }));
     await waitFor(() => {
@@ -1261,11 +1325,7 @@ describe("App (Ticket 07: Synchronized Raw Text View)", () => {
     });
     expect(saves).toHaveLength(0);
 
-    fireEvent.change(textarea, {
-      target: {
-        value: "# Header\r\n10.0.0.7\tgood.local\r\n127.0.0.1\tlocalhost\r\n",
-      },
-    });
+    setCodeMirrorText("# Header\n10.0.0.7\tgood.local\n127.0.0.1\tlocalhost\n");
     fireEvent.click(screen.getByRole("button", { name: /^save$/i }));
 
     await waitFor(() => {
@@ -1279,37 +1339,28 @@ describe("App (Ticket 07: Synchronized Raw Text View)", () => {
     render(<App />);
     expect(await screen.findByText("localhost")).toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole("button", { name: /raw text view/i }));
-    const textarea = (await screen.findByLabelText(
-      /raw hosts file content/i,
-    )) as HTMLTextAreaElement;
+    switchViewTab("Text View");
+    await screen.findByRole("textbox", { name: /raw hosts file content/i });
 
-    fireEvent.change(textarea, {
-      target: {
-        value:
-          "# Header\r\n127.0.0.1\tlocalhost # loopback\r\n# 10.0.0.2\tstaging.local # paused\r\n10.0.0.77\traw-added.local\r\n",
-      },
-    });
+    setCodeMirrorText(
+      "# Header\n127.0.0.1\tlocalhost # loopback\n# 10.0.0.2\tstaging.local # paused\n10.0.0.77\traw-added.local\n",
+    );
 
-    fireEvent.click(screen.getByRole("button", { name: /table view/i }));
-    expect(await screen.findByText("raw-added.local")).toBeInTheDocument();
+    switchViewTab("Table View");
+    const table = await screen.findByRole("table");
+    expect(within(table).getByText("raw-added.local")).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: /^undo$/i }));
     expect(screen.queryByText("raw-added.local")).not.toBeInTheDocument();
     expect(screen.queryByText(/unsaved changes/i)).not.toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole("button", { name: /raw text view/i }));
-    const textareaAfterUndo = (await screen.findByLabelText(
-      /raw hosts file content/i,
-    )) as HTMLTextAreaElement;
-    expect(textareaAfterUndo.value).not.toContain("raw-added.local");
+    switchViewTab("Text View");
+    await screen.findByRole("textbox", { name: /raw hosts file content/i });
+    expect(getCodeMirrorText()).not.toContain("raw-added.local");
 
     fireEvent.click(screen.getByRole("button", { name: /^redo$/i }));
     await waitFor(() => {
-      expect(
-        (screen.getByLabelText(/raw hosts file content/i) as HTMLTextAreaElement)
-          .value,
-      ).toContain("raw-added.local");
+      expect(getCodeMirrorText()).toContain("raw-added.local");
     });
   });
 });
@@ -1332,7 +1383,7 @@ describe("App (Ticket 06: Duplicate & Conflict Removal with Preview Dialog)", ()
       if (cmd === "load_settings") {
         return { theme: "system" };
       }
-      if (cmd === "preview_deduplication") {
+      if (cmd === "preview_duplicates") {
         const payload = args as { document: HostsDocument };
         return {
           groups: [],
@@ -1346,10 +1397,10 @@ describe("App (Ticket 06: Duplicate & Conflict Removal with Preview Dialog)", ()
     render(<App />);
     expect(await screen.findByText("localhost")).toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole("button", { name: /remove duplicates/i }));
+    await clickMenuItem("Entries", /remove duplicates/i);
 
     expect(
-      await screen.findByText(/no duplicates or conflicts found/i),
+      await screen.findByText(/no exact duplicates found/i),
     ).toBeInTheDocument();
     expect(
       screen.queryByRole("dialog", { name: /remove duplicates/i }),
@@ -1402,10 +1453,6 @@ describe("App (Ticket 06: Duplicate & Conflict Removal with Preview Dialog)", ()
       },
     ];
 
-    const cleanedDocument: HostsDocument = {
-      nodes: [initialNodes[0], initialNodes[4], initialNodes[5]],
-    };
-
     mockIPC((cmd) => {
       if (cmd === "load_hosts") {
         return {
@@ -1418,21 +1465,23 @@ describe("App (Ticket 06: Duplicate & Conflict Removal with Preview Dialog)", ()
       if (cmd === "load_settings") {
         return { theme: "system" };
       }
-      if (cmd === "preview_deduplication") {
+      if (cmd === "preview_duplicates") {
         return {
           groups: [
             {
+              ip: "10.0.0.3",
               hostname: "api.local",
               survivor: initialNodes[4],
               removed: [
                 { entry: initialNodes[1], reason: "disabled_shadow" },
-                { entry: initialNodes[2], reason: "superseded_ip" },
                 { entry: initialNodes[3], reason: "exact_duplicate" },
               ],
             },
           ],
-          totalRemoved: 3,
-          document: cleanedDocument,
+          totalRemoved: 2,
+          document: {
+            nodes: [initialNodes[0], initialNodes[2], initialNodes[4], initialNodes[5]],
+          },
         };
       }
       return null;
@@ -1442,17 +1491,16 @@ describe("App (Ticket 06: Duplicate & Conflict Removal with Preview Dialog)", ()
     expect(await screen.findByText("localhost")).toBeInTheDocument();
     expect(screen.getByText("5 entries")).toBeInTheDocument();
 
-    // Open Preview Dialog
-    fireEvent.click(screen.getByRole("button", { name: /remove duplicates/i }));
+    // Open Preview Dialog via Entries -> Remove Duplicates...
+    await clickMenuItem("Entries", /remove duplicates/i);
 
     const dialog = await screen.findByRole("dialog", {
       name: /remove duplicates/i,
     });
-    expect(dialog).toHaveTextContent(/removing 3 entries across 1 hostname/i);
+    expect(dialog).toHaveTextContent(/removing 2 entries across 1 ip\+hostname pair/i);
     expect(within(dialog).getByText("Keep")).toBeInTheDocument();
-    expect(within(dialog).getByText("survivor")).toBeInTheDocument();
+    expect(within(dialog).getByText(/survivor/i)).toBeInTheDocument();
     expect(within(dialog).getByText(/disabled shadow/i)).toBeInTheDocument();
-    expect(within(dialog).getByText(/superseded ip/i)).toBeInTheDocument();
     expect(within(dialog).getByText(/exact duplicate/i)).toBeInTheDocument();
 
     // Cancel leaves draft untouched
@@ -1464,36 +1512,36 @@ describe("App (Ticket 06: Duplicate & Conflict Removal with Preview Dialog)", ()
     expect(screen.queryByText(/unsaved changes/i)).not.toBeInTheDocument();
 
     // Re-open and confirm -> applies in a single Undo/Redo step
-    fireEvent.click(screen.getByRole("button", { name: /remove duplicates/i }));
+    await clickMenuItem("Entries", /remove duplicates/i);
     const dialog2 = await screen.findByRole("dialog", {
       name: /remove duplicates/i,
     });
     fireEvent.click(
-      within(dialog2).getByRole("button", { name: /remove 3 entries/i }),
+      within(dialog2).getByRole("button", { name: /remove 2 entries/i }),
     );
 
     expect(
       screen.queryByRole("dialog", { name: /remove duplicates/i }),
     ).not.toBeInTheDocument();
-    expect(screen.getByText("2 entries")).toBeInTheDocument();
+    expect(screen.getByText("3 entries")).toBeInTheDocument();
     expect(screen.getByText("survivor")).toBeInTheDocument();
+    expect(screen.getByText("old ip")).toBeInTheDocument();
     expect(screen.queryByText("disabled copy")).not.toBeInTheDocument();
-    expect(screen.queryByText("old ip")).not.toBeInTheDocument();
     expect(screen.queryByText("dup ip")).not.toBeInTheDocument();
     expect(screen.getByText(/unsaved changes/i)).toBeInTheDocument();
 
-    // Single Undo restores all 3 removed entries and clears dirty state
+    // Single Undo restores all removed entries and clears dirty state
     fireEvent.click(screen.getByRole("button", { name: /^undo$/i }));
     expect(screen.getByText("5 entries")).toBeInTheDocument();
     expect(screen.getByText("disabled copy")).toBeInTheDocument();
-    expect(screen.getByText("old ip")).toBeInTheDocument();
     expect(screen.getByText("dup ip")).toBeInTheDocument();
     expect(screen.queryByText(/unsaved changes/i)).not.toBeInTheDocument();
 
     // Single Redo re-applies deduplication
     fireEvent.click(screen.getByRole("button", { name: /^redo$/i }));
-    expect(screen.getByText("2 entries")).toBeInTheDocument();
-    expect(screen.queryByText("old ip")).not.toBeInTheDocument();
+    expect(screen.getByText("3 entries")).toBeInTheDocument();
+    expect(screen.queryByText("dup ip")).not.toBeInTheDocument();
+    expect(screen.getByText("old ip")).toBeInTheDocument();
     expect(screen.getByText(/unsaved changes/i)).toBeInTheDocument();
   });
 });
@@ -1581,7 +1629,7 @@ describe("App (Ticket 04: Auto-Backup Restore Dialog & DNS Cache Flush)", () => 
     render(<App />);
     expect(await screen.findByText("localhost")).toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole("button", { name: /restore backup/i }));
+    await clickMenuItem("File", /restore backup/i);
 
     const dialog = await screen.findByRole("dialog", { name: /restore backup/i });
     expect(
@@ -1647,9 +1695,6 @@ describe("App (Ticket 04: Auto-Backup Restore Dialog & DNS Cache Flush)", () => 
     render(<App />);
     expect(await screen.findByText("localhost")).toBeInTheDocument();
 
-    const autoFlushCheckbox = screen.getByLabelText(/auto-flush dns on save/i);
-    expect(autoFlushCheckbox).toBeChecked();
-
     // Save with auto-flush enabled -> passes flushDns: true and shows feedback
     fireEvent.click(screen.getByRole("button", { name: /^save$/i }));
     await waitFor(() => {
@@ -1657,9 +1702,8 @@ describe("App (Ticket 04: Auto-Backup Restore Dialog & DNS Cache Flush)", () => 
     });
     expect(screen.getByText(/successfully flushed the dns resolver cache/i)).toBeInTheDocument();
 
-    // Disable auto-flush -> persists setting
-    fireEvent.click(autoFlushCheckbox);
-    expect(autoFlushCheckbox).not.toBeChecked();
+    // Disable auto-flush via DNS menu -> persists setting
+    await clickMenuCheckbox("DNS", /auto-flush dns on save/i);
     await waitFor(() => {
       expect(savedSettings).toContainEqual(
         expect.objectContaining({ theme: "system", autoFlushDns: false }),
@@ -2441,7 +2485,7 @@ describe("App (Ticket 09: Custom DNS Server Management & Persistence)", () => {
     render(<App />);
     expect(await screen.findByText("localhost")).toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole("button", { name: /dns servers/i }));
+    await clickMenuItem("DNS", /dns servers/i);
     const manager = await screen.findByRole("dialog", { name: /manage dns servers/i });
 
     // Empty name
@@ -2523,7 +2567,7 @@ describe("App (Ticket 09: Custom DNS Server Management & Persistence)", () => {
     render(<App />);
     expect(await screen.findByText("localhost")).toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole("button", { name: /dns servers/i }));
+    await clickMenuItem("DNS", /dns servers/i);
     const manager = await screen.findByRole("dialog", { name: /manage dns servers/i });
     expect(within(manager).getByText("Home Pi-hole")).toBeInTheDocument();
 
@@ -2787,29 +2831,25 @@ describe("App (Code Review Regression Tests)", () => {
     fireEvent.click(screen.getByRole("button", { name: /toggle staging\.local/i }));
     expect(screen.getByText(/unsaved changes/i)).toBeInTheDocument();
 
-    // Switch to Raw Text View and introduce an uncommitted invalid edit
-    fireEvent.click(screen.getByRole("button", { name: /raw text view/i }));
-    const textarea = (await screen.findByLabelText(
-      /raw hosts file content/i,
-    )) as HTMLTextAreaElement;
-    const baseline = textarea.value;
-    fireEvent.change(textarea, { target: { value: "999.999.1.1 bad.local\n" } });
-    fireEvent.click(screen.getByRole("button", { name: /table view/i }));
+    // Switch to Text View and introduce an uncommitted invalid edit
+    switchViewTab("Text View");
+    await screen.findByRole("textbox", { name: /raw hosts file content/i });
+    const baseline = getCodeMirrorText();
+    setCodeMirrorText("999.999.1.1 bad.local\n");
+    switchViewTab("Table View");
     expect(await screen.findByRole("alert")).toHaveTextContent(/raw text syntax error/i);
 
     // Undo reverts uncommitted raw edits and clears syntax errors without popping history.past
     fireEvent.click(screen.getByRole("button", { name: /^undo$/i }));
-    expect(textarea.value).toBe(baseline);
+    expect(getCodeMirrorText()).toBe(baseline);
     expect(screen.queryByText(/raw text syntax error/i)).not.toBeInTheDocument();
 
-    // Edit raw text validly and Save -> textarea syncs to normalized saved.rawText
-    fireEvent.change(textarea, {
-      target: { value: "127.0.0.1   localhost # normalized\n" },
-    });
+    // Edit raw text validly and Save -> CodeMirror syncs to normalized saved.rawText
+    setCodeMirrorText("127.0.0.1   localhost # normalized\n");
     fireEvent.click(screen.getByRole("button", { name: /^save$/i }));
 
     await waitFor(() => {
-      expect(textarea.value).toBe("127.0.0.1\tlocalhost # normalized\n");
+      expect(getCodeMirrorText()).toBe("127.0.0.1\tlocalhost # normalized\n");
     });
     expect(screen.queryByText(/unsaved changes/i)).not.toBeInTheDocument();
   });
@@ -2943,7 +2983,7 @@ describe("App (Code Review Regression Tests)", () => {
 
     // Make an unsaved edit -> Restore Backup prompts Unsaved Changes
     fireEvent.click(screen.getByRole("button", { name: /toggle localhost/i }));
-    fireEvent.click(screen.getByRole("button", { name: /restore backup/i }));
+    await clickMenuItem("File", /restore backup/i);
 
     const unsavedDialog = await screen.findByRole("dialog", {
       name: /unsaved changes/i,
@@ -2955,7 +2995,7 @@ describe("App (Code Review Regression Tests)", () => {
     expect(screen.queryByRole("dialog", { name: /restore backup/i })).not.toBeInTheDocument();
 
     // Discard opens Restore Backup dialog (starts loading backup-1 slowly)
-    fireEvent.click(screen.getByRole("button", { name: /restore backup/i }));
+    await clickMenuItem("File", /restore backup/i);
     const unsavedDialog2 = await screen.findByRole("dialog", {
       name: /unsaved changes/i,
     });
@@ -3024,7 +3064,7 @@ describe("App (Code Review Regression Tests)", () => {
     render(<App />);
     expect(await screen.findByText("localhost")).toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole("button", { name: /dns servers/i }));
+    await clickMenuItem("DNS", /dns servers/i);
     const manager = await screen.findByRole("dialog", {
       name: /manage dns servers/i,
     });
@@ -3094,13 +3134,17 @@ describe("App (Code Review Regression Tests)", () => {
     expect(screen.queryByText("host-201.local")).not.toBeInTheDocument();
 
     const nav = screen.getByRole("navigation", { name: /table pagination/i });
-    expect(nav).toHaveTextContent("Showing 1–200 of 205");
-    expect(nav).toHaveTextContent("Page 1 of 2");
+    expect(screen.getByText("Showing 1–200 of 205")).toBeInTheDocument();
+    expect(within(nav).getByRole("button", { name: "1" })).toHaveAttribute(
+      "aria-current",
+      "page",
+    );
+    expect(within(nav).getByRole("button", { name: "2" })).toBeInTheDocument();
 
-    fireEvent.click(within(nav).getByRole("button", { name: /next/i }));
+    fireEvent.click(within(nav).getByRole("button", { name: "2" }));
     expect(screen.getByText("host-201.local")).toBeInTheDocument();
     expect(screen.queryByText("host-001.local")).not.toBeInTheDocument();
-    expect(nav).toHaveTextContent("Showing 201–205 of 205");
+    expect(screen.getByText("Showing 201–205 of 205")).toBeInTheDocument();
 
     // Searching filters across all entries and resets back to page 1
     fireEvent.change(screen.getByRole("searchbox", { name: /search/i }), {
@@ -3112,10 +3156,11 @@ describe("App (Code Review Regression Tests)", () => {
     ).not.toBeInTheDocument();
   });
 
-  it("paginates Remove Duplicates & Conflicts preview at 50 hostname groups per page", async () => {
+  it("paginates Remove Duplicates preview at 50 groups per page with numbered pagination", async () => {
     const groups = Array.from({ length: 55 }, (_, i) => {
       const host = `dup-${String(i + 1).padStart(3, "0")}.local`;
       return {
+        ip: "10.0.0.2",
         hostname: host,
         survivor: {
           kind: "entry" as const,
@@ -3131,11 +3176,11 @@ describe("App (Code Review Regression Tests)", () => {
               kind: "entry" as const,
               id: `rm-${i + 1}`,
               enabled: true,
-              ip: "10.0.0.1",
+              ip: "10.0.0.2",
               hostname: host,
               comment: null,
             },
-            reason: "superseded_ip" as const,
+            reason: "exact_duplicate" as const,
           },
         ],
       };
@@ -3148,7 +3193,7 @@ describe("App (Code Review Regression Tests)", () => {
       if (cmd === "load_settings") {
         return { theme: "system" };
       }
-      if (cmd === "preview_deduplication") {
+      if (cmd === "preview_duplicates") {
         return {
           groups,
           totalRemoved: 55,
@@ -3161,10 +3206,10 @@ describe("App (Code Review Regression Tests)", () => {
     render(<App />);
     expect(await screen.findByText("localhost")).toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole("button", { name: /remove duplicates/i }));
+    await clickMenuItem("Entries", /remove duplicates/i);
 
     const dialog = await screen.findByRole("dialog", {
-      name: /remove duplicates & conflicts/i,
+      name: /remove duplicates/i,
     });
     expect(within(dialog).getAllByText("dup-001.local").length).toBeGreaterThan(0);
     expect(within(dialog).queryByText("dup-051.local")).not.toBeInTheDocument();
@@ -3172,11 +3217,290 @@ describe("App (Code Review Regression Tests)", () => {
     const nav = within(dialog).getByRole("navigation", {
       name: /duplicate preview pagination/i,
     });
-    expect(nav).toHaveTextContent("Showing 1–50 of 55 hostnames");
-    expect(nav).toHaveTextContent("Page 1 of 2");
+    expect(within(dialog).getByText("Showing 1–50 of 55 groups")).toBeInTheDocument();
 
-    fireEvent.click(within(nav).getByRole("button", { name: /next/i }));
+    fireEvent.click(within(nav).getByRole("button", { name: "2" }));
     expect(within(dialog).getAllByText("dup-051.local").length).toBeGreaterThan(0);
     expect(within(dialog).queryByText("dup-001.local")).not.toBeInTheDocument();
+  });
+});
+
+describe("App (v2 Redesign: Export, Backup, Import, Resolve Conflicts & Guardrails)", () => {
+  beforeEach(() => {
+    mockMatchMedia(false);
+    delete document.documentElement.dataset.theme;
+    document.documentElement.classList.remove("dark");
+  });
+
+  afterEach(() => {
+    clearMocks();
+  });
+
+  it("supports Export without changing active file path and blocks Export on malformed Text View edits", async () => {
+    const exportCalls: Array<{ path: string; document: HostsDocument }> = [];
+
+    mockIPC((cmd, args) => {
+      if (cmd === "load_hosts") return makeInitialHosts();
+      if (cmd === "load_settings") return { theme: "system" };
+      if (cmd === "serialize_hosts") return "127.0.0.1\tlocalhost\r\n";
+      if (cmd === "parse_raw_hosts") {
+        const { rawText } = args as { rawText: string };
+        if (rawText.includes("bad-ip")) {
+          return {
+            document: { nodes: [] },
+            errors: [{ line: 1, message: "Invalid IP address 'bad-ip'." }],
+          };
+        }
+        return { document: makeInitialHosts().document, errors: [] };
+      }
+      if (cmd === "plugin:dialog|save") return "D:\\exports\\hosts-copy.txt";
+      if (cmd === "export_hosts") {
+        const payload = args as { path: string; document: HostsDocument };
+        exportCalls.push(payload);
+        return payload.path;
+      }
+      return null;
+    });
+
+    render(<App />);
+    expect(await screen.findByText("localhost")).toBeInTheDocument();
+
+    // Switch to Text View, introduce malformed line -> Export is blocked
+    switchViewTab("Text View");
+    await screen.findByRole("textbox", { name: /raw hosts file content/i });
+    setCodeMirrorText("bad-ip broken.local\n");
+    fireEvent.click(screen.getByRole("button", { name: /^export$/i }));
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(/bad-ip/i);
+    expect(exportCalls).toHaveLength(0);
+
+    // Fix text -> Export succeeds and keeps active path on system hosts
+    setCodeMirrorText("127.0.0.1\tlocalhost\n");
+    fireEvent.click(screen.getByRole("button", { name: /^export$/i }));
+
+    expect(
+      await screen.findByText(/exported hosts file to d:\\exports\\hosts-copy\.txt/i),
+    ).toBeInTheDocument();
+    expect(exportCalls).toHaveLength(1);
+    expect(screen.getByText(SYSTEM_HOSTS_PATH)).toBeInTheDocument();
+  });
+
+  it("supports Manual Backup preserving unsaved state and surfaces error when disk file is missing", async () => {
+    let shouldFail = false;
+
+    mockIPC((cmd) => {
+      if (cmd === "load_hosts") return makeInitialHosts();
+      if (cmd === "load_settings") return { theme: "system" };
+      if (cmd === "create_backup") {
+        if (shouldFail) throw "Cannot back up file: file does not exist.";
+        return {
+          id: "hosts-20261230-090000-0001",
+          filename: "hosts-20261230-090000-0001.bak",
+          sourcePath: SYSTEM_HOSTS_PATH,
+          createdAt: "2026-12-30T09:00:00Z",
+          sizeBytes: 64,
+        };
+      }
+      return null;
+    });
+
+    render(<App />);
+    expect(await screen.findByText("localhost")).toBeInTheDocument();
+
+    // Dirty the editor first
+    fireEvent.click(screen.getByRole("button", { name: /toggle localhost/i }));
+    expect(screen.getByText(/unsaved changes/i)).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: /^backup$/i }));
+    expect(
+      await screen.findByText(/backup created: hosts-20261230-090000-0001/i),
+    ).toBeInTheDocument();
+    // Must preserve dirty state
+    expect(screen.getByText(/unsaved changes/i)).toBeInTheDocument();
+
+    // Error case when disk file missing
+    shouldFail = true;
+    fireEvent.click(screen.getByRole("button", { name: /^backup$/i }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      /file does not exist/i,
+    );
+  });
+
+  it("supports Import (Merge & Replace) with skipped malformed line warnings and Undo", async () => {
+    mockIPC((cmd) => {
+      if (cmd === "load_hosts") return makeInitialHosts();
+      if (cmd === "load_settings") return { theme: "system" };
+      if (cmd === "plugin:dialog|open") return "D:\\imports\\extra.hosts";
+      if (cmd === "read_hosts_for_import") {
+        return {
+          path: "D:\\imports\\extra.hosts",
+          entryCount: 1,
+          errors: [{ line: 2, message: "Invalid IP address 'oops'." }],
+          document: {
+            nodes: [
+              {
+                kind: "entry",
+                id: "entry-1",
+                enabled: true,
+                ip: "10.10.0.5",
+                hostname: "imported.local",
+                comment: "from file",
+              },
+            ],
+          },
+        };
+      }
+      return null;
+    });
+
+    render(<App />);
+    expect(await screen.findByText("localhost")).toBeInTheDocument();
+
+    // Import -> Merge
+    fireEvent.click(screen.getByRole("button", { name: /^import$/i }));
+    const dialog = await screen.findByRole("dialog", {
+      name: /import hosts file/i,
+    });
+    expect(dialog).toHaveTextContent(/1 entry/i);
+    expect(dialog).toHaveTextContent(/line 2: invalid ip address/i);
+
+    fireEvent.click(within(dialog).getByRole("button", { name: /merge/i }));
+    expect(await screen.findByText("imported.local")).toBeInTheDocument();
+    expect(screen.getByText("localhost")).toBeInTheDocument();
+    expect(screen.getByText(SYSTEM_HOSTS_PATH)).toBeInTheDocument();
+    expect(screen.getByText(/unsaved changes/i)).toBeInTheDocument();
+
+    // Undo reverts Merge
+    fireEvent.click(screen.getByRole("button", { name: /^undo$/i }));
+    expect(screen.queryByText("imported.local")).not.toBeInTheDocument();
+
+    // Import -> Replace
+    fireEvent.click(screen.getByRole("button", { name: /^import$/i }));
+    const dialog2 = await screen.findByRole("dialog", {
+      name: /import hosts file/i,
+    });
+    fireEvent.click(within(dialog2).getByRole("button", { name: /replace/i }));
+    expect(await screen.findByText("imported.local")).toBeInTheDocument();
+    expect(screen.queryByText("localhost")).not.toBeInTheDocument();
+    expect(screen.getByText(SYSTEM_HOSTS_PATH)).toBeInTheDocument();
+  });
+
+  it("supports interactive Resolve Conflicts with IP picker and Skip / Keep all", async () => {
+    const resolvePayloads: unknown[] = [];
+
+    mockIPC((cmd, args) => {
+      if (cmd === "load_hosts") {
+        return {
+          path: SYSTEM_HOSTS_PATH,
+          isSystemHosts: true,
+          rawText: "",
+          document: {
+            nodes: [
+              {
+                kind: "entry",
+                id: "entry-1",
+                enabled: true,
+                ip: "1.1.1.1",
+                hostname: "api.local",
+                comment: "old",
+              },
+              {
+                kind: "entry",
+                id: "entry-2",
+                enabled: true,
+                ip: "2.2.2.2",
+                hostname: "api.local",
+                comment: "new",
+              },
+            ],
+          },
+        };
+      }
+      if (cmd === "load_settings") return { theme: "system" };
+      if (cmd === "preview_conflicts") {
+        return {
+          totalConflictingEntries: 2,
+          groups: [
+            {
+              groupKey: "api.local:ipv4",
+              hostname: "api.local",
+              ipFamily: "ipv4",
+              defaultCanonicalIp: "2.2.2.2",
+              options: [
+                {
+                  canonicalIp: "1.1.1.1",
+                  entryIds: ["entry-1"],
+                  representative: {
+                    kind: "entry",
+                    id: "entry-1",
+                    enabled: true,
+                    ip: "1.1.1.1",
+                    hostname: "api.local",
+                    comment: "old",
+                  },
+                },
+                {
+                  canonicalIp: "2.2.2.2",
+                  entryIds: ["entry-2"],
+                  representative: {
+                    kind: "entry",
+                    id: "entry-2",
+                    enabled: true,
+                    ip: "2.2.2.2",
+                    hostname: "api.local",
+                    comment: "new",
+                  },
+                },
+              ],
+            },
+          ],
+        };
+      }
+      if (cmd === "resolve_conflicts") {
+        const payload = args as { choices: unknown };
+        resolvePayloads.push(payload.choices);
+        return {
+          removedCount: 1,
+          document: {
+            nodes: [
+              {
+                kind: "entry",
+                id: "entry-1",
+                enabled: true,
+                ip: "1.1.1.1",
+                hostname: "api.local",
+                comment: "old",
+              },
+            ],
+          },
+        };
+      }
+      return null;
+    });
+
+    render(<App />);
+    expect(await screen.findByText("1.1.1.1")).toBeInTheDocument();
+
+    await clickMenuItem("Entries", /resolve conflicts/i);
+    const dialog = await screen.findByRole("dialog", {
+      name: /resolve conflicts/i,
+    });
+
+    // Select 1.1.1.1 instead of default 2.2.2.2
+    fireEvent.click(within(dialog).getByLabelText(/1\.1\.1\.1/i));
+    fireEvent.click(
+      within(dialog).getByRole("button", { name: /resolve conflicts \(remove 1\)/i }),
+    );
+
+    await waitFor(() => {
+      expect(
+        screen.queryByRole("dialog", { name: /resolve conflicts/i }),
+      ).not.toBeInTheDocument();
+    });
+    expect(resolvePayloads).toEqual([
+      [{ groupKey: "api.local:ipv4", chosenCanonicalIp: "1.1.1.1" }],
+    ]);
+    expect(screen.getByText("1.1.1.1")).toBeInTheDocument();
+    expect(screen.queryByText("2.2.2.2")).not.toBeInTheDocument();
   });
 });

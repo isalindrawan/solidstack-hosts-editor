@@ -6,58 +6,69 @@ import {
   useRef,
   useState,
   type FormEvent,
-  type KeyboardEvent,
 } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { open, save } from "@tauri-apps/plugin-dialog";
+import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
+import { Button } from "@/components/ui/button";
+import { AppMenubar } from "@/components/AppMenubar";
+import { QuickActionBar } from "@/components/QuickActionBar";
+import { HostsCodeEditor } from "@/components/HostsCodeEditor";
+import { HostsTable, type EditDraft } from "@/components/HostsTable";
+import { AddEntryDialog } from "@/components/dialogs/AddEntryDialog";
+import { AddFromUrlDialog } from "@/components/dialogs/AddFromUrlDialog";
+import { IpPickerDialog } from "@/components/dialogs/IpPickerDialog";
+import { RemoveDuplicatesDialog } from "@/components/dialogs/RemoveDuplicatesDialog";
+import { ResolveConflictsDialog } from "@/components/dialogs/ResolveConflictsDialog";
+import { ImportHostsDialog } from "@/components/dialogs/ImportHostsDialog";
+import { RestoreBackupDialog } from "@/components/dialogs/RestoreBackupDialog";
+import {
+  UnsavedChangesDialog,
+  type PendingUnsavedAction,
+} from "@/components/dialogs/UnsavedChangesDialog";
+import type { BulkReadyEntry } from "@/BulkUrlPanel";
+import { DnsServersDialog } from "@/DnsServersDialog";
+import {
+  computeFilterCounts,
+  filterEntries,
+  getEntryIssueFlagsMap,
+  mergeImportedDocument,
+  type QuickFilter,
+} from "@/entryFilters";
 import {
   BUILTIN_DNS_PRESETS,
   DEFAULT_DNS_SERVER_ID,
   type AppSettings,
   type BackupContent,
   type BackupEntry,
-  type DedupPreview,
-  type DedupRemovalReason,
+  type ConflictResolutionChoice,
+  type ConflictsPreview,
   type DnsARecord,
   type DnsFlushResult,
   type DnsLookupResult,
   type DnsServer,
+  type DuplicatesPreview,
   type EditorView,
   type HostEntry,
   type HostsDocument,
+  type ImportHostsPreview,
   type LoadedHosts,
   type LookupMetadata,
   type ParseRawResult,
   type RawSyntaxError,
+  type ResolveConflictsResult,
   type RestoredBackup,
   type SavedHosts,
   type ThemePreference,
   type UpsertResult,
   type ValidationError,
-} from "./types";
-import {
-  computeFilterCounts,
-  filterEntries,
-  getDuplicateStatusMap,
-  normalizeHostname,
-  type QuickFilter,
-} from "./entryFilters";
-import { BulkUrlPanel, type BulkReadyEntry } from "./BulkUrlPanel";
-import { DnsServersDialog } from "./DnsServersDialog";
-import "./App.css";
+} from "@/types";
 
 interface DocumentHistory {
   past: HostsDocument[];
   present: HostsDocument;
   future: HostsDocument[];
-}
-
-interface EditDraft {
-  id: string;
-  ip: string;
-  hostname: string;
-  comment: string;
 }
 
 interface IpPickerState {
@@ -72,7 +83,7 @@ interface FeedbackBanner {
   message: string;
 }
 
-type PendingUnsavedAction = "open" | "close" | "restore";
+const PAGE_SIZE = 200;
 
 function getLookupMetaKey(id: string, ip: string, hostname: string): string {
   return `${id}:${ip}:${hostname}`;
@@ -117,9 +128,6 @@ function normalizeLineEndings(text: string): string {
   return text.replace(/\r\n/g, "\n");
 }
 
-const PAGE_SIZE = 200;
-const DEDUP_PAGE_SIZE = 50;
-
 function documentsEqual(a: HostsDocument, b: HostsDocument): boolean {
   if (a === b) return true;
   const aNodes = a.nodes;
@@ -158,34 +166,26 @@ function isEditableTarget(target: EventTarget | null): boolean {
   );
 }
 
-function formatDedupReason(reason: DedupRemovalReason): string {
-  switch (reason) {
-    case "exact_duplicate":
-      return "Exact duplicate";
-    case "superseded_ip":
-      return "Superseded IP";
-    case "disabled_shadow":
-      return "Disabled shadow";
-  }
-}
-
 function App() {
   const [fileMeta, setFileMeta] = useState<{
     path: string;
     isSystemHosts: boolean;
   } | null>(null);
-  const [savedDocument, setSavedDocument] = useState<HostsDocument | null>(null);
+  const [savedDocument, setSavedDocument] = useState<HostsDocument | null>(
+    null,
+  );
   const [history, setHistory] = useState<DocumentHistory | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [themePreference, setThemePreference] =
     useState<ThemePreference>("system");
+  const [resolvedTheme, setResolvedTheme] = useState<"light" | "dark">(() =>
+    resolveTheme("system"),
+  );
   const [autoFlushDns, setAutoFlushDns] = useState(true);
   const [flushingDns, setFlushingDns] = useState(false);
-  const [statusNotice, setStatusNotice] = useState<{
-    kind: "success" | "error";
-    message: string;
-  } | null>(null);
+  const [backingUp, setBackingUp] = useState(false);
+  const [statusNotice, setStatusNotice] = useState<FeedbackBanner | null>(null);
 
   const [isRestoreOpen, setIsRestoreOpen] = useState(false);
   const [backups, setBackups] = useState<BackupEntry[]>([]);
@@ -237,17 +237,23 @@ function App() {
   const [saveError, setSaveError] = useState<string | null>(null);
   const [pendingUnsavedAction, setPendingUnsavedAction] =
     useState<PendingUnsavedAction | null>(null);
-  const [dedupPreview, setDedupPreview] = useState<DedupPreview | null>(null);
-  const [dedupPage, setDedupPage] = useState(0);
-  const [dedupNotice, setDedupNotice] = useState<string | null>(null);
-  const [loadingDedup, setLoadingDedup] = useState(false);
+
+  const [duplicatesPreview, setDuplicatesPreview] =
+    useState<DuplicatesPreview | null>(null);
+  const [loadingDuplicates, setLoadingDuplicates] = useState(false);
+  const [conflictsPreview, setConflictsPreview] =
+    useState<ConflictsPreview | null>(null);
+  const [loadingConflicts, setLoadingConflicts] = useState(false);
+  const [cleanupNotice, setCleanupNotice] = useState<string | null>(null);
+  const [importPreview, setImportPreview] = useState<ImportHostsPreview | null>(
+    null,
+  );
 
   const [searchQuery, setSearchQuery] = useState("");
   const deferredSearchQuery = useDeferredValue(searchQuery);
   const [activeFilter, setActiveFilter] = useState<QuickFilter>("all");
   const [currentPage, setCurrentPage] = useState(0);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
-  const selectAllRef = useRef<HTMLInputElement>(null);
 
   const [viewMode, setViewMode] = useState<EditorView>("table");
   const [rawText, setRawText] = useState("");
@@ -285,8 +291,10 @@ function App() {
     setActiveFilter("all");
     setCurrentPage(0);
     setSelectedIds(new Set());
-    setDedupPreview(null);
-    setDedupNotice(null);
+    setDuplicatesPreview(null);
+    setConflictsPreview(null);
+    setImportPreview(null);
+    setCleanupNotice(null);
     setLookupMetaByEntryId({});
     setFeedbackBanner(null);
     setValidationErrors([]);
@@ -408,7 +416,10 @@ function App() {
 
   useEffect(() => {
     const apply = () => {
-      document.documentElement.dataset.theme = resolveTheme(themePreference);
+      const next = resolveTheme(themePreference);
+      setResolvedTheme(next);
+      document.documentElement.dataset.theme = next;
+      document.documentElement.classList.toggle("dark", next === "dark");
     };
 
     apply();
@@ -425,7 +436,7 @@ function App() {
   const commitDocument = useCallback((next: HostsDocument) => {
     setValidationErrors([]);
     setSaveError(null);
-    setDedupNotice(null);
+    setCleanupNotice(null);
     setHistory((prev) => {
       if (!prev || documentsEqual(prev.present, next)) {
         return prev;
@@ -453,29 +464,30 @@ function App() {
     }
   }, []);
 
-  const syncRawToDocument = useCallback(async (): Promise<HostsDocument | null> => {
-    if (!history) return null;
-    if (viewMode !== "raw" || rawText === rawBaselineText) {
-      return history.present;
-    }
+  const syncRawToDocument =
+    useCallback(async (): Promise<HostsDocument | null> => {
+      if (!history) return null;
+      if (viewMode !== "raw" || rawText === rawBaselineText) {
+        return history.present;
+      }
 
-    try {
-      const parsed = await invoke<ParseRawResult>("parse_raw_hosts", {
-        rawText,
-      });
-      if (parsed.errors.length > 0) {
-        setRawSyntaxErrors(parsed.errors);
+      try {
+        const parsed = await invoke<ParseRawResult>("parse_raw_hosts", {
+          rawText,
+        });
+        if (parsed.errors.length > 0) {
+          setRawSyntaxErrors(parsed.errors);
+          return null;
+        }
+        setRawSyntaxErrors([]);
+        setRawBaselineText(rawText);
+        commitDocument(parsed.document);
+        return parsed.document;
+      } catch (err) {
+        setSaveError(extractErrorMessage(err));
         return null;
       }
-      setRawSyntaxErrors([]);
-      setRawBaselineText(rawText);
-      commitDocument(parsed.document);
-      return parsed.document;
-    } catch (err) {
-      setSaveError(extractErrorMessage(err));
-      return null;
-    }
-  }, [commitDocument, history, rawBaselineText, rawText, viewMode]);
+    }, [commitDocument, history, rawBaselineText, rawText, viewMode]);
 
   const handleSwitchToRaw = useCallback(async () => {
     if (viewMode === "raw" || !history || syncingView) return;
@@ -523,7 +535,7 @@ function App() {
     if (history.past.length === 0) return;
     const previous = history.past[history.past.length - 1];
     setEditDraft(null);
-    setDedupNotice(null);
+    setCleanupNotice(null);
     setValidationErrors([]);
     setSaveError(null);
     setRawSyntaxErrors([]);
@@ -647,6 +659,114 @@ function App() {
     }
   }, [fileMeta, history, performSave, saving]);
 
+  const handleExportClick = useCallback(async () => {
+    if (!history || saving) return;
+    setValidationErrors([]);
+    setSaveError(null);
+
+    const docToExport = await syncRawToDocument();
+    if (!docToExport) return;
+
+    try {
+      const selected = await save({
+        defaultPath: "hosts.txt",
+        title: "Export Hosts File",
+      });
+      if (typeof selected !== "string" || selected.length === 0) return;
+
+      const exportedPath = await invoke<string>("export_hosts", {
+        path: selected,
+        document: docToExport,
+      });
+      setStatusNotice({
+        kind: "success",
+        message: `Exported hosts file to ${exportedPath}.`,
+      });
+    } catch (err) {
+      if (isValidationSaveError(err)) {
+        setValidationErrors(err.errors);
+      } else {
+        setSaveError(extractErrorMessage(err));
+      }
+    }
+  }, [history, saving, syncRawToDocument]);
+
+  const handleManualBackupClick = useCallback(async () => {
+    if (!fileMeta || backingUp || saving) return;
+    setBackingUp(true);
+    try {
+      const backup = await invoke<BackupEntry>("create_backup", {
+        path: fileMeta.path,
+      });
+      setStatusNotice({
+        kind: "success",
+        message: `Backup created: ${backup.id}`,
+      });
+    } catch (err) {
+      setStatusNotice({
+        kind: "error",
+        message: extractErrorMessage(err),
+      });
+    } finally {
+      setBackingUp(false);
+    }
+  }, [backingUp, fileMeta, saving]);
+
+  const handleImportClick = useCallback(async () => {
+    if (!history || saving) return;
+    setSaveError(null);
+
+    const synced = await syncRawToDocument();
+    if (!synced) return;
+
+    try {
+      const selected = await open({
+        multiple: false,
+        directory: false,
+        title: "Import Hosts File",
+      });
+      if (typeof selected !== "string" || selected.length === 0) return;
+
+      const preview = await invoke<ImportHostsPreview>(
+        "read_hosts_for_import",
+        { path: selected },
+      );
+      setImportPreview(preview);
+    } catch (err) {
+      setStatusNotice({
+        kind: "error",
+        message: extractErrorMessage(err),
+      });
+    }
+  }, [history, saving, syncRawToDocument]);
+
+  const handleConfirmImportMerge = useCallback(() => {
+    if (!history || !importPreview) return;
+    const merged = mergeImportedDocument(history.present, importPreview.document);
+    commitDocument(merged);
+    if (viewMode === "raw") {
+      void syncRawFromDocument(merged);
+    }
+    setStatusNotice({
+      kind: "success",
+      message: `Merged ${importPreview.entryCount} ${importPreview.entryCount === 1 ? "entry" : "entries"} from ${importPreview.path}.`,
+    });
+    setImportPreview(null);
+  }, [commitDocument, history, importPreview, syncRawFromDocument, viewMode]);
+
+  const handleConfirmImportReplace = useCallback(() => {
+    if (!history || !importPreview) return;
+    commitDocument(importPreview.document);
+    if (viewMode === "raw") {
+      void syncRawFromDocument(importPreview.document);
+    }
+    setStatusNotice({
+      kind: "success",
+      message: `Replaced editor contents with ${importPreview.entryCount} ${importPreview.entryCount === 1 ? "entry" : "entries"} from ${importPreview.path}.`,
+    });
+    setImportPreview(null);
+  }, [commitDocument, history, importPreview, syncRawFromDocument, viewMode]);
+
   const loadBackupPreview = useCallback(async (backupId: string) => {
     const reqId = ++backupPreviewReqIdRef.current;
     setSelectedBackupId(backupId);
@@ -761,7 +881,9 @@ function App() {
         isDnsManagerOpen ||
         ipPicker !== null ||
         pendingUnsavedAction !== null ||
-        dedupPreview !== null
+        duplicatesPreview !== null ||
+        conflictsPreview !== null ||
+        importPreview !== null
       ) {
         return;
       }
@@ -771,6 +893,11 @@ function App() {
       if (key === "s" && !e.shiftKey) {
         e.preventDefault();
         handleSaveClick();
+        return;
+      }
+      if (key === "o" && !e.shiftKey) {
+        e.preventDefault();
+        handleOpenClick();
         return;
       }
 
@@ -790,13 +917,16 @@ function App() {
     handleUndo,
     handleRedo,
     handleSaveClick,
+    handleOpenClick,
     isAddOpen,
     isRestoreOpen,
     isUrlModalOpen,
     isDnsManagerOpen,
     ipPicker,
     pendingUnsavedAction,
-    dedupPreview,
+    duplicatesPreview,
+    conflictsPreview,
+    importPreview,
   ]);
 
   const dnsServers = useMemo(
@@ -1193,31 +1323,71 @@ function App() {
   }
 
   async function handleRemoveDuplicatesClick() {
-    if (!history || loadingDedup) return;
+    if (!history || loadingDuplicates) return;
     setEditDraft(null);
-    setDedupNotice(null);
-    setLoadingDedup(true);
+    setCleanupNotice(null);
+    setLoadingDuplicates(true);
     try {
-      const preview = await invoke<DedupPreview>("preview_deduplication", {
+      const preview = await invoke<DuplicatesPreview>("preview_duplicates", {
         document: history.present,
       });
       if (preview.totalRemoved === 0) {
-        setDedupNotice("No duplicates or conflicts found.");
+        setCleanupNotice("No exact duplicates found.");
       } else {
-        setDedupPage(0);
-        setDedupPreview(preview);
+        setDuplicatesPreview(preview);
       }
     } catch (err) {
       setSaveError(extractErrorMessage(err));
     } finally {
-      setLoadingDedup(false);
+      setLoadingDuplicates(false);
     }
   }
 
-  function handleConfirmDedup() {
-    if (!dedupPreview) return;
-    commitDocument(dedupPreview.document);
-    setDedupPreview(null);
+  function handleConfirmDuplicates() {
+    if (!duplicatesPreview) return;
+    commitDocument(duplicatesPreview.document);
+    setDuplicatesPreview(null);
+  }
+
+  async function handleResolveConflictsClick() {
+    if (!history || loadingConflicts) return;
+    setEditDraft(null);
+    setCleanupNotice(null);
+    setLoadingConflicts(true);
+    try {
+      const preview = await invoke<ConflictsPreview>("preview_conflicts", {
+        document: history.present,
+      });
+      if (preview.groups.length === 0) {
+        setCleanupNotice("No IP conflicts found.");
+      } else {
+        setConflictsPreview(preview);
+      }
+    } catch (err) {
+      setSaveError(extractErrorMessage(err));
+    } finally {
+      setLoadingConflicts(false);
+    }
+  }
+
+  async function handleConfirmResolveConflicts(
+    choices: ConflictResolutionChoice[],
+  ) {
+    if (!history) return;
+    try {
+      const result = await invoke<ResolveConflictsResult>("resolve_conflicts", {
+        document: history.present,
+        choices,
+      });
+      commitDocument(result.document);
+      setConflictsPreview(null);
+      setStatusNotice({
+        kind: "success",
+        message: `Resolved conflicts (removed ${result.removedCount} ${result.removedCount === 1 ? "entry" : "entries"}).`,
+      });
+    } catch (err) {
+      setSaveError(extractErrorMessage(err));
+    }
   }
 
   async function handleAddSubmit(e: FormEvent) {
@@ -1295,16 +1465,6 @@ function App() {
     setEditDraft(null);
   }
 
-  function handleEditKeyDown(e: KeyboardEvent<HTMLInputElement>) {
-    if (e.key === "Enter") {
-      e.preventDefault();
-      handleSaveEdit();
-    } else if (e.key === "Escape") {
-      e.preventDefault();
-      setEditDraft(null);
-    }
-  }
-
   const entries: HostEntry[] = useMemo(
     () =>
       history
@@ -1315,20 +1475,25 @@ function App() {
     [history],
   );
 
-  const duplicateStatusMap = useMemo(
-    () => getDuplicateStatusMap(entries),
+  const issueFlagsByEntryId = useMemo(
+    () => getEntryIssueFlagsMap(entries),
     [entries],
   );
 
   const filterCounts = useMemo(
-    () => computeFilterCounts(entries, duplicateStatusMap),
-    [entries, duplicateStatusMap],
+    () => computeFilterCounts(entries, issueFlagsByEntryId),
+    [entries, issueFlagsByEntryId],
   );
 
   const visibleEntries = useMemo(
     () =>
-      filterEntries(entries, activeFilter, deferredSearchQuery, duplicateStatusMap),
-    [entries, activeFilter, deferredSearchQuery, duplicateStatusMap],
+      filterEntries(
+        entries,
+        activeFilter,
+        deferredSearchQuery,
+        issueFlagsByEntryId,
+      ),
+    [entries, activeFilter, deferredSearchQuery, issueFlagsByEntryId],
   );
 
   const totalPages = Math.max(1, Math.ceil(visibleEntries.length / PAGE_SIZE));
@@ -1356,12 +1521,6 @@ function App() {
   const someVisibleSelected =
     !allVisibleSelected &&
     visibleEntries.some((entry) => activeSelectedIds.has(entry.id));
-
-  useEffect(() => {
-    if (selectAllRef.current) {
-      selectAllRef.current.indeterminate = someVisibleSelected;
-    }
-  }, [someVisibleSelected]);
 
   function handleToggleRowSelect(id: string) {
     setSelectedIds((prev) => {
@@ -1429,243 +1588,123 @@ function App() {
   const canRedo = Boolean(history && history.future.length > 0);
 
   return (
-    <div className="app-shell">
-      <header className="app-header">
-        <div className="header-title-group">
-          <h1 className="app-title">Windows Hosts Editor</h1>
-          {fileMeta && (
-            <div className="file-meta">
-              <span className="file-path" title={fileMeta.path}>
-                {fileMeta.path}
-              </span>
-              {fileMeta.isSystemHosts && (
-                <span className="badge badge-system">System</span>
-              )}
-              {isDirty && (
-                <span className="badge badge-unsaved" role="status">
-                  Unsaved changes
-                </span>
-              )}
-              <span className="entry-count">
-                {entries.length} {entries.length === 1 ? "entry" : "entries"}
-              </span>
-            </div>
-          )}
-        </div>
-
-        <div className="header-controls">
-          <div className="toolbar-actions">
-            <button
-              type="button"
-              className="btn"
-              onClick={handleOpenClick}
-              disabled={loading || saving}
-            >
-              Open
-            </button>
-            {history && fileMeta && (
-              <>
-                <button
-                  type="button"
-                  className="btn btn-primary"
-                  onClick={handleSaveClick}
-                  disabled={saving}
-                  title="Save (Ctrl+S)"
-                >
-                  Save
-                </button>
-                <button
-                  type="button"
-                  className="btn"
-                  onClick={() => void handleSaveAsClick()}
-                  disabled={saving}
-                >
-                  Save As
-                </button>
-                <button
-                  type="button"
-                  className="btn"
-                  onClick={() => void handleOpenRestore()}
-                  disabled={saving}
-                >
-                  Restore Backup
-                </button>
-                <button
-                  type="button"
-                  className="btn"
-                  onClick={() => void handleFlushDns()}
-                  disabled={flushingDns}
-                >
-                  Flush DNS
-                </button>
-                <span className="toolbar-divider" aria-hidden="true" />
-                <button
-                  type="button"
-                  className="btn btn-primary"
-                  onClick={handleOpenAdd}
-                  disabled={viewMode === "raw"}
-                >
-                  Add Entry
-                </button>
-                <button
-                  type="button"
-                  className="btn"
-                  onClick={handleOpenUrlModal}
-                  disabled={viewMode === "raw"}
-                >
-                  Add from URL
-                </button>
-                <button
-                  type="button"
-                  className="btn"
-                  onClick={() => setIsDnsManagerOpen(true)}
-                  title="Manage custom DNS servers"
-                >
-                  DNS Servers
-                </button>
-                <button
-                  type="button"
-                  className="btn"
-                  onClick={() => void handleRemoveDuplicatesClick()}
-                  disabled={loadingDedup || saving || viewMode === "raw"}
-                >
-                  Remove Duplicates
-                </button>
-                <button
-                  type="button"
-                  className="btn"
-                  onClick={handleUndo}
-                  disabled={!canUndo}
-                  title="Undo (Ctrl+Z)"
-                >
-                  Undo
-                </button>
-                <button
-                  type="button"
-                  className="btn"
-                  onClick={handleRedo}
-                  disabled={!canRedo}
-                  title="Redo (Ctrl+Y)"
-                >
-                  Redo
-                </button>
-              </>
-            )}
-          </div>
-
-          <label className="auto-flush-control">
-            <input
-              type="checkbox"
-              checked={autoFlushDns}
-              onChange={(e) => void handleAutoFlushChange(e.target.checked)}
-            />
-            <span>Auto-flush DNS on Save</span>
-          </label>
-
-          <label className="theme-control" htmlFor="theme-select">
-            <span>Theme</span>
-            <select
-              id="theme-select"
-              aria-label="Theme"
-              value={themePreference}
-              onChange={(e) =>
-                handleThemeChange(e.target.value as ThemePreference)
-              }
-            >
-              <option value="system">System</option>
-              <option value="light">Light</option>
-              <option value="dark">Dark</option>
-            </select>
-          </label>
-        </div>
+    <div className="flex min-h-screen flex-col bg-background text-foreground">
+      <header className="sticky top-0 z-20 bg-background">
+        <AppMenubar
+          fileMeta={fileMeta}
+          entryCount={entries.length}
+          isDirty={isDirty}
+          hasDocument={Boolean(history)}
+          loading={loading}
+          saving={saving}
+          flushingDns={flushingDns}
+          loadingDuplicates={loadingDuplicates}
+          loadingConflicts={loadingConflicts}
+          backingUp={backingUp}
+          syncingView={syncingView}
+          canUndo={canUndo}
+          canRedo={canRedo}
+          viewMode={viewMode}
+          autoFlushDns={autoFlushDns}
+          themePreference={themePreference}
+          onOpen={handleOpenClick}
+          onSave={handleSaveClick}
+          onSaveAs={() => void handleSaveAsClick()}
+          onImport={() => void handleImportClick()}
+          onExport={() => void handleExportClick()}
+          onBackupNow={() => void handleManualBackupClick()}
+          onOpenRestore={handleOpenRestore}
+          onUndo={handleUndo}
+          onRedo={handleRedo}
+          onOpenAdd={handleOpenAdd}
+          onOpenUrlModal={handleOpenUrlModal}
+          onRemoveDuplicates={() => void handleRemoveDuplicatesClick()}
+          onResolveConflicts={() => void handleResolveConflictsClick()}
+          onFlushDns={() => void handleFlushDns()}
+          onAutoFlushChange={(next) => void handleAutoFlushChange(next)}
+          onOpenDnsManager={() => setIsDnsManagerOpen(true)}
+          onSwitchToTable={() => void handleSwitchToTable()}
+          onSwitchToRaw={() => void handleSwitchToRaw()}
+          onThemeChange={(t) => void handleThemeChange(t)}
+        />
+        <QuickActionBar
+          hasDocument={Boolean(history && fileMeta)}
+          isDirty={isDirty}
+          saving={saving}
+          backingUp={backingUp}
+          flushingDns={flushingDns}
+          syncingView={syncingView}
+          canUndo={canUndo}
+          canRedo={canRedo}
+          viewMode={viewMode}
+          onSave={handleSaveClick}
+          onBackupNow={() => void handleManualBackupClick()}
+          onImport={() => void handleImportClick()}
+          onExport={() => void handleExportClick()}
+          onOpenAdd={handleOpenAdd}
+          onOpenUrlModal={handleOpenUrlModal}
+          onFlushDns={() => void handleFlushDns()}
+          onUndo={handleUndo}
+          onRedo={handleRedo}
+          onSwitchToTable={() => void handleSwitchToTable()}
+          onSwitchToRaw={() => void handleSwitchToRaw()}
+        />
       </header>
 
-      <main className="app-main">
+      <main className="mx-auto flex w-full max-w-[1400px] flex-1 flex-col gap-3 p-4">
         {loading && (
-          <div className="status-panel" role="status">
+          <div
+            className="rounded-lg border bg-card p-6 text-center text-sm text-muted-foreground"
+            role="status"
+          >
             Loading hosts file...
           </div>
         )}
 
         {!loading && error && (
-          <div className="status-panel status-error" role="alert">
-            <strong>Unable to load hosts file</strong>
-            <p>{error}</p>
-          </div>
-        )}
-
-        {!loading && !error && history && (
-          <div className="view-bar">
-            <div
-              className="view-toggle"
-              role="group"
-              aria-label="Editor view"
-            >
-              <button
-                type="button"
-                className={
-                  viewMode === "table"
-                    ? "view-toggle-btn active"
-                    : "view-toggle-btn"
-                }
-                aria-pressed={viewMode === "table"}
-                onClick={() => void handleSwitchToTable()}
-                disabled={syncingView || saving}
-              >
-                Table View
-              </button>
-              <button
-                type="button"
-                className={
-                  viewMode === "raw"
-                    ? "view-toggle-btn active"
-                    : "view-toggle-btn"
-                }
-                aria-pressed={viewMode === "raw"}
-                onClick={() => void handleSwitchToRaw()}
-                disabled={syncingView || saving}
-              >
-                Raw Text View
-              </button>
+          <Alert variant="destructive" role="alert">
+            <div>
+              <AlertTitle>Unable to load hosts file</AlertTitle>
+              <AlertDescription>{error}</AlertDescription>
             </div>
-          </div>
+          </Alert>
         )}
 
         {!loading && !error && feedbackBanner && (
-          <div
-            className={`feedback-banner ${feedbackBanner.kind === "error" ? "feedback-error" : "feedback-success"}`}
+          <Alert
+            variant={
+              feedbackBanner.kind === "error" ? "destructive" : "success"
+            }
             role={feedbackBanner.kind === "error" ? "alert" : "status"}
           >
-            <span>{feedbackBanner.message}</span>
-            <button
+            <AlertDescription>{feedbackBanner.message}</AlertDescription>
+            <Button
               type="button"
-              className="btn btn-sm"
+              size="sm"
+              variant="outline"
               onClick={() => setFeedbackBanner(null)}
             >
               Dismiss
-            </button>
-          </div>
+            </Button>
+          </Alert>
         )}
 
         {!loading && !error && statusNotice && (
-          <div
-            className={
-              statusNotice.kind === "success"
-                ? "notice-banner notice-success"
-                : "notice-banner notice-error"
-            }
+          <Alert
+            variant={statusNotice.kind === "error" ? "destructive" : "success"}
             role={statusNotice.kind === "error" ? "alert" : "status"}
           >
-            <span>{statusNotice.message}</span>
-            <button
+            <AlertDescription>{statusNotice.message}</AlertDescription>
+            <Button
               type="button"
-              className="btn btn-sm"
+              size="sm"
+              variant="outline"
               aria-label="Dismiss notification"
               onClick={() => setStatusNotice(null)}
             >
               Dismiss
-            </button>
-          </div>
+            </Button>
+          </Alert>
         )}
 
         {!loading &&
@@ -1673,1015 +1712,207 @@ function App() {
           (validationErrors.length > 0 ||
             rawSyntaxErrors.length > 0 ||
             saveError) && (
-            <div className="validation-banner" role="alert">
-              {rawSyntaxErrors.length > 0 ? (
-                <>
-                  <strong>
-                    Raw text syntax error: fix {rawSyntaxErrors.length} malformed{" "}
-                    {rawSyntaxErrors.length === 1 ? "line" : "lines"}
-                  </strong>
-                  <ul className="validation-banner-list">
-                    {rawSyntaxErrors.map((err, index) => (
-                      <li key={`raw-${err.line}-${index}`}>
-                        Line {err.line}: {err.message}
-                      </li>
-                    ))}
-                  </ul>
-                </>
-              ) : validationErrors.length > 0 ? (
-                <>
-                  <strong>
-                    Save blocked: fix {validationErrors.length} validation{" "}
-                    {validationErrors.length === 1 ? "error" : "errors"}
-                  </strong>
-                  <ul className="validation-banner-list">
-                    {validationErrors.map((err, index) => (
-                      <li key={`${err.entryId}-${err.field}-${index}`}>
-                        {err.message}
-                      </li>
-                    ))}
-                  </ul>
-                </>
-              ) : (
-                <>
-                  <strong>Unable to save hosts file</strong>
-                  <p>{saveError}</p>
-                </>
-              )}
-            </div>
-          )}
-
-        {!loading && !error && dedupNotice && (
-          <div className="info-banner" role="status">
-            <span>{dedupNotice}</span>
-            <button
-              type="button"
-              className="btn btn-sm"
-              onClick={() => setDedupNotice(null)}
-            >
-              Dismiss
-            </button>
-          </div>
-        )}
-
-        {!loading && !error && viewMode === "raw" && (
-          <div className="raw-editor-container">
-            <textarea
-              className="raw-editor-textarea mono"
-              aria-label="Raw hosts file content"
-              value={rawText}
-              onChange={(e) => {
-                setRawText(e.target.value);
-                if (rawSyntaxErrors.length > 0) setRawSyntaxErrors([]);
-                if (saveError) setSaveError(null);
-              }}
-              spellCheck={false}
-            />
-          </div>
-        )}
-
-        {!loading && !error && viewMode === "table" && entries.length === 0 && (
-          <div className="status-panel">
-            No host entries found in this hosts file.
-          </div>
-        )}
-
-        {!loading && !error && viewMode === "table" && entries.length > 0 && (
-          <>
-            <div className="table-controls">
-              <input
-                type="search"
-                className="search-input"
-                aria-label="Search entries"
-                placeholder="Search IP, hostname, or comment..."
-                value={searchQuery}
-                onChange={(e) => {
-                  setSearchQuery(e.target.value);
-                  setCurrentPage(0);
-                }}
-              />
-              <div
-                className="filter-chips"
-                role="group"
-                aria-label="Quick filters"
-              >
-                {(
-                  [
-                    { id: "all", label: "All", count: filterCounts.all },
-                    {
-                      id: "active",
-                      label: "Active",
-                      count: filterCounts.active,
-                    },
-                    {
-                      id: "disabled",
-                      label: "Disabled",
-                      count: filterCounts.disabled,
-                    },
-                    {
-                      id: "duplicates",
-                      label: "Duplicates & Conflicts",
-                      count: filterCounts.duplicates,
-                    },
-                  ] as const
-                ).map((chip) => (
-                  <button
-                    key={chip.id}
-                    type="button"
-                    className={
-                      activeFilter === chip.id
-                        ? "filter-chip filter-chip-active"
-                        : "filter-chip"
-                    }
-                    aria-pressed={activeFilter === chip.id}
-                    onClick={() => {
-                      setActiveFilter(chip.id);
-                      setCurrentPage(0);
-                    }}
-                  >
-                    {`${chip.label} (${chip.count})`}
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            {activeSelectedIds.size > 0 && (
-              <div
-                className="bulk-action-bar"
-                role="region"
-                aria-label="Bulk actions"
-              >
-                <span className="bulk-action-count">
-                  {activeSelectedIds.size} selected
-                </span>
-                <div className="bulk-action-buttons">
-                  <button
-                    type="button"
-                    className="btn btn-sm"
-                    onClick={() => handleBulkSetEnabled(true)}
-                  >
-                    Enable
-                  </button>
-                  <button
-                    type="button"
-                    className="btn btn-sm"
-                    onClick={() => handleBulkSetEnabled(false)}
-                  >
-                    Disable
-                  </button>
-                  <button
-                    type="button"
-                    className="btn btn-sm btn-danger"
-                    onClick={handleBulkDelete}
-                  >
-                    Delete
-                  </button>
-                  <button
-                    type="button"
-                    className="btn btn-sm"
-                    onClick={() => setSelectedIds(new Set())}
-                  >
-                    Clear
-                  </button>
-                </div>
-              </div>
-            )}
-
-            {visibleEntries.length === 0 ? (
-              <div className="status-panel">
-                No host entries match the current search or filter.
-              </div>
-            ) : (
-              <div className="table-container">
-                <table className="hosts-table">
-                  <thead>
-                    <tr>
-                      <th scope="col" className="col-select">
-                        <input
-                          ref={selectAllRef}
-                          type="checkbox"
-                          aria-label="Select all visible entries"
-                          checked={allVisibleSelected}
-                          onChange={handleToggleSelectAllVisible}
-                        />
-                      </th>
-                      <th scope="col" className="col-status">
-                        Status
-                      </th>
-                      <th scope="col" className="col-ip">
-                        IP Address
-                      </th>
-                      <th scope="col" className="col-hostname">
-                        Hostname
-                      </th>
-                      <th scope="col" className="col-comment">
-                        Comment
-                      </th>
-                      <th scope="col" className="col-actions">
-                        Actions
-                      </th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {pagedEntries.map((entry) => {
-                      const isEditing = editDraft?.id === entry.id;
-                      const isSelected = activeSelectedIds.has(entry.id);
-                      const duplicateStatus = duplicateStatusMap.get(
-                        normalizeHostname(entry.hostname),
-                      );
-                      const rowErrors = errorsByEntryId.get(entry.id) ?? [];
-                      const ipError = rowErrors.find((e) => e.field === "ip");
-                      const hostnameError = rowErrors.find(
-                        (e) => e.field === "hostname",
-                      );
-                      const commentError = rowErrors.find(
-                        (e) => e.field === "comment",
-                      );
-                      const lookupMeta =
-                        lookupMetaByEntryId[
-                          getLookupMetaKey(entry.id, entry.ip, entry.hostname)
-                        ];
-                      const rowClass = [
-                        entry.enabled ? "row-active" : "row-disabled",
-                        isSelected ? "row-selected" : "",
-                        rowErrors.length > 0 ? "row-invalid" : "",
-                      ]
-                        .filter(Boolean)
-                        .join(" ");
-                      return (
-                        <tr
-                          key={entry.id}
-                          className={rowClass}
-                          aria-invalid={
-                            rowErrors.length > 0 ? "true" : undefined
-                          }
-                        >
-                          <td className="col-select">
-                            <input
-                              type="checkbox"
-                              aria-label={`Select ${entry.hostname}`}
-                              checked={isSelected}
-                              onChange={() => handleToggleRowSelect(entry.id)}
-                            />
-                          </td>
-                          <td className="col-status">
-                        <button
-                          type="button"
-                          className={
-                            entry.enabled
-                              ? "status-pill status-active status-toggle"
-                              : "status-pill status-disabled status-toggle"
-                          }
-                          aria-label={`Toggle ${entry.hostname}`}
-                          aria-pressed={entry.enabled}
-                          title={
-                            entry.enabled
-                              ? "Click to disable"
-                              : "Click to enable"
-                          }
-                          onClick={() => handleToggleEntry(entry.id)}
-                        >
-                          {entry.enabled ? "Active" : "Disabled"}
-                        </button>
-                      </td>
-
-                      {isEditing && editDraft ? (
-                        <>
-                          <td className="col-ip">
-                            <input
-                              type="text"
-                              className="inline-input mono"
-                              aria-label="Edit IP address"
-                              value={editDraft.ip}
-                              onChange={(e) =>
-                                setEditDraft({
-                                  ...editDraft,
-                                  ip: e.target.value,
-                                })
-                              }
-                              onKeyDown={handleEditKeyDown}
-                            />
-                          </td>
-                          <td className="col-hostname">
-                            <input
-                              type="text"
-                              className="inline-input mono"
-                              aria-label="Edit hostname"
-                              value={editDraft.hostname}
-                              onChange={(e) =>
-                                setEditDraft({
-                                  ...editDraft,
-                                  hostname: e.target.value,
-                                })
-                              }
-                              onKeyDown={handleEditKeyDown}
-                            />
-                          </td>
-                          <td className="col-comment">
-                            <input
-                              type="text"
-                              className="inline-input"
-                              aria-label="Edit comment"
-                              value={editDraft.comment}
-                              onChange={(e) =>
-                                setEditDraft({
-                                  ...editDraft,
-                                  comment: e.target.value,
-                                })
-                              }
-                              onKeyDown={handleEditKeyDown}
-                            />
-                          </td>
-                          <td className="col-actions">
-                            <div className="row-actions">
-                              <button
-                                type="button"
-                                className="btn btn-sm btn-primary"
-                                aria-label="Save changes"
-                                onClick={handleSaveEdit}
-                              >
-                                Save
-                              </button>
-                              <button
-                                type="button"
-                                className="btn btn-sm"
-                                aria-label="Cancel edit"
-                                onClick={() => setEditDraft(null)}
-                              >
-                                Cancel
-                              </button>
-                            </div>
-                          </td>
-                        </>
-                      ) : (
-                        <>
-                          <td className="col-ip mono">
-                            <div>{entry.ip}</div>
-                            {lookupMeta && (
-                              <div className="lookup-meta">
-                                TTL {lookupMeta.ttl}s · {lookupMeta.serverName}
-                              </div>
-                            )}
-                            {ipError && (
-                              <div className="cell-error">{ipError.message}</div>
-                            )}
-                          </td>
-                          <td className="col-hostname mono">
-                            <div className="hostname-cell">
-                              <span>{entry.hostname}</span>
-                              {duplicateStatus && (
-                                <span
-                                  className={
-                                    duplicateStatus === "conflict"
-                                      ? "badge badge-conflict"
-                                      : "badge badge-duplicate"
-                                  }
-                                >
-                                  {duplicateStatus === "conflict"
-                                    ? "Conflict"
-                                    : "Duplicate"}
-                                </span>
-                              )}
-                            </div>
-                            {hostnameError && (
-                              <div className="cell-error">
-                                {hostnameError.message}
-                              </div>
-                            )}
-                          </td>
-                          <td className="col-comment">
-                            {entry.comment ? (
-                              entry.comment
-                            ) : (
-                              <span className="muted-dash">—</span>
-                            )}
-                            {commentError && (
-                              <div className="cell-error">
-                                {commentError.message}
-                              </div>
-                            )}
-                          </td>
-                          <td className="col-actions">
-                            <div className="row-actions">
-                              <button
-                                type="button"
-                                className="btn btn-sm"
-                                aria-label={`Re-lookup ${entry.hostname}`}
-                                title={`Re-lookup IP using ${selectedDnsServer.name}`}
-                                disabled={relookupEntryId !== null}
-                                onClick={() => void handleRelookupRow(entry)}
-                              >
-                                {relookupEntryId === entry.id
-                                  ? "..."
-                                  : "Re-lookup"}
-                              </button>
-                              <button
-                                type="button"
-                                className="btn btn-sm"
-                                aria-label={`Edit ${entry.hostname}`}
-                                onClick={() => handleStartEdit(entry)}
-                              >
-                                Edit
-                              </button>
-                              <button
-                                type="button"
-                                className="btn btn-sm btn-danger"
-                                aria-label={`Delete ${entry.hostname}`}
-                                onClick={() => handleDeleteEntry(entry.id)}
-                              >
-                                Delete
-                              </button>
-                            </div>
-                          </td>
-                        </>
-                      )}
-                    </tr>
-                  );
-                })}
-                  </tbody>
-                </table>
-                {totalPages > 1 && (
-                  <div
-                    className="pagination-bar"
-                    role="navigation"
-                    aria-label="Table pagination"
-                  >
-                    <span className="pagination-info">
-                      Showing {safePage * PAGE_SIZE + 1}–
-                      {Math.min((safePage + 1) * PAGE_SIZE, visibleEntries.length)}{" "}
-                      of {visibleEntries.length}
-                    </span>
-                    <div className="pagination-controls">
-                      <button
-                        type="button"
-                        className="btn btn-sm"
-                        disabled={safePage === 0}
-                        onClick={() => setCurrentPage((p) => Math.max(0, p - 1))}
-                      >
-                        Previous
-                      </button>
-                      <span className="pagination-page">
-                        Page {safePage + 1} of {totalPages}
-                      </span>
-                      <button
-                        type="button"
-                        className="btn btn-sm"
-                        disabled={safePage >= totalPages - 1}
-                        onClick={() =>
-                          setCurrentPage((p) => Math.min(totalPages - 1, p + 1))
-                        }
-                      >
-                        Next
-                      </button>
-                    </div>
-                  </div>
+            <Alert variant="destructive" role="alert">
+              <div className="space-y-1">
+                {rawSyntaxErrors.length > 0 ? (
+                  <>
+                    <AlertTitle>
+                      Raw text syntax error: fix {rawSyntaxErrors.length}{" "}
+                      malformed{" "}
+                      {rawSyntaxErrors.length === 1 ? "line" : "lines"}
+                    </AlertTitle>
+                    <AlertDescription>
+                      <ul className="list-disc pl-4 text-xs">
+                        {rawSyntaxErrors.map((err, index) => (
+                          <li key={`raw-${err.line}-${index}`}>
+                            Line {err.line}: {err.message}
+                          </li>
+                        ))}
+                      </ul>
+                    </AlertDescription>
+                  </>
+                ) : validationErrors.length > 0 ? (
+                  <>
+                    <AlertTitle>
+                      Save blocked: fix {validationErrors.length} validation{" "}
+                      {validationErrors.length === 1 ? "error" : "errors"}
+                    </AlertTitle>
+                    <AlertDescription>
+                      <ul className="list-disc pl-4 text-xs">
+                        {validationErrors.map((err, index) => (
+                          <li key={`${err.entryId}-${err.field}-${index}`}>
+                            {err.message}
+                          </li>
+                        ))}
+                      </ul>
+                    </AlertDescription>
+                  </>
+                ) : (
+                  <>
+                    <AlertTitle>Unable to save hosts file</AlertTitle>
+                    <AlertDescription>{saveError}</AlertDescription>
+                  </>
                 )}
               </div>
-            )}
-          </>
+            </Alert>
+          )}
+
+        {!loading && !error && cleanupNotice && (
+          <Alert variant="default" role="status">
+            <AlertDescription>{cleanupNotice}</AlertDescription>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              onClick={() => setCleanupNotice(null)}
+            >
+              Dismiss
+            </Button>
+          </Alert>
+        )}
+
+        {!loading && !error && history && viewMode === "raw" && (
+          <HostsCodeEditor
+            value={rawText}
+            onChange={(nextValue) => {
+              setRawText(nextValue);
+              if (rawSyntaxErrors.length > 0) setRawSyntaxErrors([]);
+              if (saveError) setSaveError(null);
+            }}
+            resolvedTheme={resolvedTheme}
+            syntaxErrors={rawSyntaxErrors}
+          />
+        )}
+
+        {!loading && !error && history && viewMode === "table" && (
+          <HostsTable
+            entries={entries}
+            visibleEntries={visibleEntries}
+            pagedEntries={pagedEntries}
+            pageSize={PAGE_SIZE}
+            safePage={safePage}
+            totalPages={totalPages}
+            searchQuery={searchQuery}
+            activeFilter={activeFilter}
+            filterCounts={filterCounts}
+            issueFlagsByEntryId={issueFlagsByEntryId}
+            activeSelectedIds={activeSelectedIds}
+            allVisibleSelected={allVisibleSelected}
+            someVisibleSelected={someVisibleSelected}
+            editDraft={editDraft}
+            errorsByEntryId={errorsByEntryId}
+            lookupMetaByEntryId={lookupMetaByEntryId}
+            selectedDnsServerName={selectedDnsServer.name}
+            relookupEntryId={relookupEntryId}
+            onSearchChange={(q) => {
+              setSearchQuery(q);
+              setCurrentPage(0);
+            }}
+            onFilterChange={(f) => {
+              setActiveFilter(f);
+              setCurrentPage(0);
+            }}
+            onPageChange={setCurrentPage}
+            onToggleSelectAllVisible={handleToggleSelectAllVisible}
+            onToggleRowSelect={handleToggleRowSelect}
+            onClearSelection={() => setSelectedIds(new Set())}
+            onBulkSetEnabled={handleBulkSetEnabled}
+            onBulkDelete={handleBulkDelete}
+            onToggleEntry={handleToggleEntry}
+            onStartEdit={handleStartEdit}
+            onEditDraftChange={setEditDraft}
+            onSaveEdit={handleSaveEdit}
+            onCancelEdit={() => setEditDraft(null)}
+            onDeleteEntry={handleDeleteEntry}
+            onRelookupRow={(entry) => void handleRelookupRow(entry)}
+          />
         )}
       </main>
 
       {isAddOpen && (
-        <div
-          className="modal-backdrop"
-          onKeyDown={(e) => {
-            if (e.key === "Escape") handleCloseAdd();
-          }}
-        >
-          <div
-            className="modal-dialog"
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby="add-entry-title"
-          >
-            <h2 id="add-entry-title" className="modal-title">
-              Add Host Entry
-            </h2>
-            <form onSubmit={handleAddSubmit} className="modal-form">
-              <div className="form-field">
-                <label htmlFor="add-ip">IP Address</label>
-                <input
-                  id="add-ip"
-                  type="text"
-                  className="mono"
-                  placeholder="127.0.0.1"
-                  value={addIp}
-                  onChange={(e) => setAddIp(e.target.value)}
-                  autoFocus
-                />
-              </div>
-              <div className="form-field">
-                <label htmlFor="add-hostname">Hostname</label>
-                <input
-                  id="add-hostname"
-                  type="text"
-                  className="mono"
-                  placeholder="example.local"
-                  value={addHostname}
-                  onChange={(e) => setAddHostname(e.target.value)}
-                />
-              </div>
-              <div className="form-field">
-                <label htmlFor="add-comment">Comment (optional)</label>
-                <input
-                  id="add-comment"
-                  type="text"
-                  placeholder="Optional inline comment"
-                  value={addComment}
-                  onChange={(e) => setAddComment(e.target.value)}
-                />
-              </div>
-
-              {addError && (
-                <div className="form-error" role="alert">
-                  {addError}
-                </div>
-              )}
-
-              <div className="modal-actions">
-                <button
-                  type="button"
-                  className="btn"
-                  onClick={handleCloseAdd}
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  className="btn btn-primary"
-                  disabled={submittingAdd}
-                >
-                  Add
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
+        <AddEntryDialog
+          ip={addIp}
+          hostname={addHostname}
+          comment={addComment}
+          error={addError}
+          submitting={submittingAdd}
+          onIpChange={setAddIp}
+          onHostnameChange={setAddHostname}
+          onCommentChange={setAddComment}
+          onSubmit={handleAddSubmit}
+          onClose={handleCloseAdd}
+        />
       )}
 
-      {dedupPreview !== null && (() => {
-        const dedupTotalPages = Math.max(
-          1,
-          Math.ceil(dedupPreview.groups.length / DEDUP_PAGE_SIZE),
-        );
-        const safeDedupPage = Math.min(dedupPage, dedupTotalPages - 1);
-        const dedupVisibleGroups =
-          dedupPreview.groups.length <= DEDUP_PAGE_SIZE
-            ? dedupPreview.groups
-            : dedupPreview.groups.slice(
-                safeDedupPage * DEDUP_PAGE_SIZE,
-                (safeDedupPage + 1) * DEDUP_PAGE_SIZE,
-              );
-        return (
-        <div
-          className="modal-backdrop"
-          onKeyDown={(e) => {
-            if (e.key === "Escape") setDedupPreview(null);
-          }}
-        >
-          <div
-            className="modal-dialog modal-dialog-wide"
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby="dedup-preview-title"
-          >
-            <h2 id="dedup-preview-title" className="modal-title">
-              Remove Duplicates &amp; Conflicts
-            </h2>
-            <p className="modal-description">
-              Removing{" "}
-              <strong>
-                {dedupPreview.totalRemoved}{" "}
-                {dedupPreview.totalRemoved === 1 ? "entry" : "entries"}
-              </strong>{" "}
-              across {dedupPreview.groups.length}{" "}
-              {dedupPreview.groups.length === 1 ? "hostname" : "hostnames"}.
-            </p>
-            <div className="dedup-group-list">
-              {dedupVisibleGroups.map((group) => (
-                <section key={group.hostname} className="dedup-group">
-                  <div className="dedup-group-header">
-                    <span className="mono">{group.hostname}</span>
-                    <span className="dedup-group-count">
-                      {group.removed.length} to remove
-                    </span>
-                  </div>
-                  <div className="dedup-row dedup-row-keep">
-                    <span className="badge dedup-badge-keep">Keep</span>
-                    <span
-                      className={
-                        group.survivor.enabled
-                          ? "status-pill status-active"
-                          : "status-pill status-disabled"
-                      }
-                    >
-                      {group.survivor.enabled ? "Active" : "Disabled"}
-                    </span>
-                    <span className="mono">{group.survivor.ip}</span>
-                    <span className="mono">{group.survivor.hostname}</span>
-                    {group.survivor.comment && (
-                      <span className="dedup-comment">
-                        {group.survivor.comment}
-                      </span>
-                    )}
-                  </div>
-                  {group.removed.map((item) => (
-                    <div
-                      key={item.entry.id}
-                      className="dedup-row dedup-row-remove"
-                    >
-                      <span className="badge dedup-badge-reason">
-                        {formatDedupReason(item.reason)}
-                      </span>
-                      <span
-                        className={
-                          item.entry.enabled
-                            ? "status-pill status-active"
-                            : "status-pill status-disabled"
-                        }
-                      >
-                        {item.entry.enabled ? "Active" : "Disabled"}
-                      </span>
-                      <span className="mono">{item.entry.ip}</span>
-                      <span className="mono">{item.entry.hostname}</span>
-                      {item.entry.comment && (
-                        <span className="dedup-comment">
-                          {item.entry.comment}
-                        </span>
-                      )}
-                    </div>
-                  ))}
-                </section>
-              ))}
-            </div>
-            {dedupTotalPages > 1 && (
-              <div
-                className="pagination-bar dedup-pagination"
-                role="navigation"
-                aria-label="Duplicate preview pagination"
-              >
-                <span className="pagination-info">
-                  Showing {safeDedupPage * DEDUP_PAGE_SIZE + 1}–
-                  {Math.min(
-                    (safeDedupPage + 1) * DEDUP_PAGE_SIZE,
-                    dedupPreview.groups.length,
-                  )}{" "}
-                  of {dedupPreview.groups.length} hostnames
-                </span>
-                <div className="pagination-controls">
-                  <button
-                    type="button"
-                    className="btn btn-sm"
-                    disabled={safeDedupPage === 0}
-                    onClick={() => setDedupPage((p) => Math.max(0, p - 1))}
-                  >
-                    Previous
-                  </button>
-                  <span className="pagination-page">
-                    Page {safeDedupPage + 1} of {dedupTotalPages}
-                  </span>
-                  <button
-                    type="button"
-                    className="btn btn-sm"
-                    disabled={safeDedupPage >= dedupTotalPages - 1}
-                    onClick={() =>
-                      setDedupPage((p) => Math.min(dedupTotalPages - 1, p + 1))
-                    }
-                  >
-                    Next
-                  </button>
-                </div>
-              </div>
-            )}
-            <div className="modal-actions">
-              <button
-                type="button"
-                className="btn"
-                onClick={() => setDedupPreview(null)}
-              >
-                Cancel
-              </button>
-              <button
-                type="button"
-                className="btn btn-primary"
-                onClick={handleConfirmDedup}
-              >
-                Remove {dedupPreview.totalRemoved}{" "}
-                {dedupPreview.totalRemoved === 1 ? "Entry" : "Entries"}
-              </button>
-            </div>
-          </div>
-        </div>
-        );
-      })()}
+      {duplicatesPreview !== null && (
+        <RemoveDuplicatesDialog
+          preview={duplicatesPreview}
+          onConfirm={handleConfirmDuplicates}
+          onClose={() => setDuplicatesPreview(null)}
+        />
+      )}
+
+      {conflictsPreview !== null && (
+        <ResolveConflictsDialog
+          preview={conflictsPreview}
+          onResolve={(choices) => void handleConfirmResolveConflicts(choices)}
+          onClose={() => setConflictsPreview(null)}
+        />
+      )}
+
+      {importPreview !== null && (
+        <ImportHostsDialog
+          preview={importPreview}
+          onMerge={handleConfirmImportMerge}
+          onReplace={handleConfirmImportReplace}
+          onClose={() => setImportPreview(null)}
+        />
+      )}
 
       {isRestoreOpen && (
-        <div
-          className="modal-backdrop"
-          onKeyDown={(e) => {
-            if (e.key === "Escape") handleCloseRestore();
-          }}
-        >
-          <div
-            className="modal-dialog modal-dialog-wide"
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby="restore-backup-title"
-          >
-            <h2 id="restore-backup-title" className="modal-title">
-              Restore Backup
-            </h2>
-
-            {restoreError && (
-              <div className="form-error" role="alert">
-                {restoreError}
-              </div>
-            )}
-
-            {loadingBackups ? (
-              <div className="modal-description" role="status">
-                Loading backups...
-              </div>
-            ) : backups.length === 0 ? (
-              <div className="modal-description">
-                No backups available yet. Backups are created automatically when
-                you save changes.
-              </div>
-            ) : (
-              <div className="restore-layout">
-                <div className="backup-list" role="list">
-                  {backups.map((backup) => (
-                    <button
-                      key={backup.id}
-                      type="button"
-                      className={
-                        selectedBackupId === backup.id
-                          ? "backup-item backup-item-selected"
-                          : "backup-item"
-                      }
-                      onClick={() => void loadBackupPreview(backup.id)}
-                    >
-                      <span className="backup-timestamp mono">
-                        {backup.createdAt || backup.filename}
-                      </span>
-                      <span className="backup-meta">
-                        {backup.sizeBytes} bytes
-                        {backup.sourcePath ? ` · ${backup.sourcePath}` : ""}
-                      </span>
-                    </button>
-                  ))}
-                </div>
-
-                <div className="backup-preview">
-                  <div className="backup-preview-header">Preview</div>
-                  {loadingPreview ? (
-                    <div className="modal-description">Loading preview...</div>
-                  ) : backupPreview ? (
-                    <pre className="backup-preview-code mono">
-                      {backupPreview.rawText}
-                    </pre>
-                  ) : (
-                    <div className="modal-description">
-                      Select a backup to preview its contents.
-                    </div>
-                  )}
-                </div>
-              </div>
-            )}
-
-            <div className="modal-actions">
-              <button
-                type="button"
-                className="btn"
-                onClick={handleCloseRestore}
-                disabled={restoringBackup}
-              >
-                Cancel
-              </button>
-              <button
-                type="button"
-                className="btn btn-primary"
-                onClick={() => void handleConfirmRestore()}
-                disabled={!selectedBackupId || restoringBackup || loadingBackups}
-              >
-                Restore
-              </button>
-            </div>
-          </div>
-        </div>
+        <RestoreBackupDialog
+          backups={backups}
+          loadingBackups={loadingBackups}
+          selectedBackupId={selectedBackupId}
+          backupPreview={backupPreview}
+          loadingPreview={loadingPreview}
+          restoringBackup={restoringBackup}
+          restoreError={restoreError}
+          onSelectBackup={(id) => void loadBackupPreview(id)}
+          onConfirmRestore={() => void handleConfirmRestore()}
+          onClose={handleCloseRestore}
+        />
       )}
 
       {isUrlModalOpen && (
-        <div
-          className="modal-backdrop"
-          onKeyDown={(e) => {
-            if (e.key === "Escape") handleCloseUrlModal();
-          }}
-        >
-          <div
-            className={
-              urlModalMode === "bulk"
-                ? "modal-dialog modal-dialog-wide"
-                : "modal-dialog"
-            }
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby="add-url-title"
-          >
-            <div className="modal-header-row">
-              <h2 id="add-url-title" className="modal-title">
-                Add from URL
-              </h2>
-              <div
-                className="view-toggle"
-                role="group"
-                aria-label="Add from URL mode"
-              >
-                <button
-                  type="button"
-                  className={
-                    urlModalMode === "single"
-                      ? "view-toggle-btn active"
-                      : "view-toggle-btn"
-                  }
-                  aria-pressed={urlModalMode === "single"}
-                  onClick={() => setUrlModalMode("single")}
-                  disabled={urlLookupLoading || bulkApplying}
-                >
-                  Single
-                </button>
-                <button
-                  type="button"
-                  className={
-                    urlModalMode === "bulk"
-                      ? "view-toggle-btn active"
-                      : "view-toggle-btn"
-                  }
-                  aria-pressed={urlModalMode === "bulk"}
-                  onClick={() => setUrlModalMode("bulk")}
-                  disabled={urlLookupLoading || bulkApplying}
-                >
-                  Bulk
-                </button>
-              </div>
-            </div>
-
-            {urlModalMode === "single" ? (
-              <form onSubmit={handleUrlLookupSubmit} className="modal-form">
-                <div className="form-field">
-                  <label htmlFor="url-lookup-input">URL or Domain</label>
-                  <input
-                    id="url-lookup-input"
-                    type="text"
-                    className="mono"
-                    placeholder="https://example.com/path or example.com"
-                    value={urlInput}
-                    onChange={(e) => setUrlInput(e.target.value)}
-                    autoFocus
-                  />
-                </div>
-                <div className="form-field">
-                  <label htmlFor="dns-server-select">DNS Server</label>
-                  <div className="dns-select-row">
-                    <select
-                      id="dns-server-select"
-                      value={selectedDnsServer.id}
-                      onChange={(e) => void handleDnsServerChange(e.target.value)}
-                    >
-                      <optgroup label="DNS-over-HTTPS (DoH)">
-                        {dohServers.map((server) => (
-                          <option key={server.id} value={server.id}>
-                            {server.name}
-                          </option>
-                        ))}
-                      </optgroup>
-                      <optgroup label="Standard DNS (UDP/TCP :53)">
-                        {udpServers.map((server) => (
-                          <option key={server.id} value={server.id}>
-                            {server.name}
-                          </option>
-                        ))}
-                      </optgroup>
-                      {customDnsServers.length > 0 && (
-                        <optgroup label="Custom DNS Servers">
-                          {customDnsServers.map((server) => (
-                            <option key={server.id} value={server.id}>
-                              {server.name} (
-                              {server.protocol === "doh" ? "DoH" : "UDP/TCP"})
-                            </option>
-                          ))}
-                        </optgroup>
-                      )}
-                    </select>
-                    <button
-                      type="button"
-                      className="btn btn-sm"
-                      onClick={() => setIsDnsManagerOpen(true)}
-                      disabled={urlLookupLoading}
-                    >
-                      Manage DNS Servers
-                    </button>
-                  </div>
-                </div>
-
-                {urlLookupError && (
-                  <div className="form-error" role="alert">
-                    {urlLookupError}
-                  </div>
-                )}
-
-                <div className="modal-actions">
-                  <button
-                    type="button"
-                    className="btn"
-                    onClick={handleCloseUrlModal}
-                    disabled={urlLookupLoading}
-                  >
-                    Cancel
-                  </button>
-                  <button
-                    type="submit"
-                    className="btn btn-primary"
-                    disabled={urlLookupLoading}
-                  >
-                    {urlLookupLoading ? "Looking up..." : "Lookup"}
-                  </button>
-                </div>
-              </form>
-            ) : (
-              <BulkUrlPanel
-                selectedDnsServer={selectedDnsServer}
-                dohServers={dohServers}
-                udpServers={udpServers}
-                customDnsServers={customDnsServers}
-                onDnsServerChange={(id) => void handleDnsServerChange(id)}
-                onOpenDnsManager={() => setIsDnsManagerOpen(true)}
-                onApplyAll={handleApplyBulkEntries}
-                onCancel={handleCloseUrlModal}
-                applying={bulkApplying}
-              />
-            )}
-          </div>
-        </div>
+        <AddFromUrlDialog
+          mode={urlModalMode}
+          urlInput={urlInput}
+          lookupLoading={urlLookupLoading}
+          bulkApplying={bulkApplying}
+          lookupError={urlLookupError}
+          selectedDnsServer={selectedDnsServer}
+          dohServers={dohServers}
+          udpServers={udpServers}
+          customDnsServers={customDnsServers}
+          onModeChange={setUrlModalMode}
+          onUrlInputChange={setUrlInput}
+          onDnsServerChange={(id) => void handleDnsServerChange(id)}
+          onOpenDnsManager={() => setIsDnsManagerOpen(true)}
+          onSingleSubmit={handleUrlLookupSubmit}
+          onApplyBulkEntries={handleApplyBulkEntries}
+          onClose={handleCloseUrlModal}
+        />
       )}
 
       {ipPicker && (
-        <div
-          className="modal-backdrop"
-          onKeyDown={(e) => {
-            if (e.key === "Escape") setIpPicker(null);
-          }}
-        >
-          <div
-            className="modal-dialog"
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby="ip-picker-title"
-          >
-            <h2 id="ip-picker-title" className="modal-title">
-              Select IP Address
-            </h2>
-            <p className="modal-description">
-              Multiple IPv4 records returned for{" "}
-              <strong className="mono">{ipPicker.hostname}</strong> via{" "}
-              {ipPicker.serverName}.
-            </p>
-            <ul className="ip-picker-list">
-              {ipPicker.records.map((record) => (
-                <li key={record.ip} className="ip-picker-item">
-                  <div>
-                    <div className="mono">{record.ip}</div>
-                    <div className="lookup-meta">TTL {record.ttl}s</div>
-                  </div>
-                  <button
-                    type="button"
-                    className="btn btn-sm"
-                    onClick={() => void handlePickIp(record)}
-                  >
-                    Select
-                  </button>
-                </li>
-              ))}
-            </ul>
-            <div className="modal-actions">
-              <button
-                type="button"
-                className="btn"
-                onClick={() => setIpPicker(null)}
-              >
-                Cancel
-              </button>
-              <button
-                type="button"
-                className="btn btn-primary"
-                onClick={() => void handlePickIp(ipPicker.records[0])}
-              >
-                Use First IP
-              </button>
-            </div>
-          </div>
-        </div>
+        <IpPickerDialog
+          hostname={ipPicker.hostname}
+          serverName={ipPicker.serverName}
+          records={ipPicker.records}
+          onPickIp={(record) => void handlePickIp(record)}
+          onClose={() => setIpPicker(null)}
+        />
       )}
 
       {isDnsManagerOpen && (
@@ -2696,56 +1927,13 @@ function App() {
       )}
 
       {pendingUnsavedAction !== null && (
-        <div
-          className="modal-backdrop"
-          onKeyDown={(e) => {
-            if (e.key === "Escape") handleUnsavedCancel();
-          }}
-        >
-          <div
-            className="modal-dialog"
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby="unsaved-changes-title"
-          >
-            <h2 id="unsaved-changes-title" className="modal-title">
-              Unsaved Changes
-            </h2>
-            <p className="modal-description">
-              {pendingUnsavedAction === "close"
-                ? "You have unsaved changes. Save them before closing?"
-                : pendingUnsavedAction === "restore"
-                  ? "You have unsaved changes. Save them before restoring a backup?"
-                  : "You have unsaved changes. Save them before opening another file?"}
-            </p>
-            <div className="modal-actions">
-              <button
-                type="button"
-                className="btn"
-                onClick={handleUnsavedCancel}
-                disabled={saving}
-              >
-                Cancel
-              </button>
-              <button
-                type="button"
-                className="btn btn-danger"
-                onClick={() => void handleUnsavedDiscard()}
-                disabled={saving}
-              >
-                Discard
-              </button>
-              <button
-                type="button"
-                className="btn btn-primary"
-                onClick={() => void handleUnsavedSave()}
-                disabled={saving}
-              >
-                Save
-              </button>
-            </div>
-          </div>
-        </div>
+        <UnsavedChangesDialog
+          action={pendingUnsavedAction}
+          saving={saving}
+          onCancel={handleUnsavedCancel}
+          onDiscard={() => void handleUnsavedDiscard()}
+          onSave={() => void handleUnsavedSave()}
+        />
       )}
     </div>
   );
