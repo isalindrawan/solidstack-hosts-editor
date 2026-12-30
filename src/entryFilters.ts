@@ -1,26 +1,11 @@
-import type { HostEntry, HostsDocument, IpFamily } from "./types";
-
-export type QuickFilter =
-  | "all"
-  | "active"
-  | "disabled"
-  | "duplicates"
-  | "conflicts";
-
-export type DuplicateStatus = "duplicate" | "conflict";
-
-export interface EntryIssueFlags {
-  duplicate: boolean;
-  conflict: boolean;
-}
-
-export interface FilterCounts {
-  all: number;
-  active: number;
-  disabled: number;
-  duplicates: number;
-  conflicts: number;
-}
+import type {
+  EntryIssueFlags,
+  FilterCounts,
+  QuickFilter,
+  SortColumn,
+  SortState,
+} from "@/types/editorState";
+import type { HostEntry, HostsDocument, IpFamily } from "@/types/hostsApi";
 
 const IPV4_REGEX = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/;
 const HEX_GROUP_REGEX = /^[0-9a-fA-F]{1,4}$/;
@@ -285,15 +270,6 @@ export function mergeImportedDocument(
     nodes: [...current.nodes, ...reIdImported],
   };
 }
-
-export type SortColumn = "status" | "ip" | "hostname" | "comment";
-
-export type SortDirection = "asc" | "desc";
-
-export type SortState = {
-  column: SortColumn;
-  direction: SortDirection;
-} | null;
 
 export function cycleSortState(
   current: SortState,

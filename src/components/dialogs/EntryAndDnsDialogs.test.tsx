@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from "vitest";
 import { AddEntryDialog } from "./AddEntryDialog";
 import { AddFromUrlDialog } from "./AddFromUrlDialog";
 import { IpPickerDialog } from "./IpPickerDialog";
-import { BUILTIN_DNS_PRESETS } from "@/types";
+import { BUILTIN_DNS_PRESETS } from "@/constants/dnsPresets";
 
 describe("Entry and DNS Dialogs (shadcn/ui)", () => {
   it("AddEntryDialog validates required fields and submits values", () => {

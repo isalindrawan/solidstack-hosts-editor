@@ -33,21 +33,16 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import { cn } from "@/lib/utils";
+import type { LookupMetadata } from "@/types/dnsApi";
 import type {
+  EditDraft,
   EntryIssueFlags,
   FilterCounts,
   QuickFilter,
   SortColumn,
   SortState,
-} from "@/entryFilters";
-import type { HostEntry, LookupMetadata, ValidationError } from "@/types";
-
-export interface EditDraft {
-  id: string;
-  ip: string;
-  hostname: string;
-  comment: string;
-}
+} from "@/types/editorState";
+import type { HostEntry, ValidationError } from "@/types/hostsApi";
 
 export interface HostsTableProps {
   entries: HostEntry[];

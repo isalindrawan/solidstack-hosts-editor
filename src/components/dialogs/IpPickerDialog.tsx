@@ -7,7 +7,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
-import type { DnsARecord } from "@/types";
+import type { DnsARecord } from "@/types/dnsApi";
 
 export interface IpPickerDialogProps {
   hostname: string;

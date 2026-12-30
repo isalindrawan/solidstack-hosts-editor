@@ -34,10 +34,11 @@ import {
   MenubarSubTrigger,
   MenubarTrigger,
 } from "@/components/ui/menubar";
-import type { EditorView, ThemePreference } from "@/types";
+import type { EditorView, FileMeta } from "@/types/editorState";
+import type { ThemePreference } from "@/types/settingsApi";
 
 export interface AppMenubarProps {
-  fileMeta: { path: string; isSystemHosts: boolean } | null;
+  fileMeta: FileMeta | null;
   entryCount: number;
   isDirty: boolean;
   hasDocument: boolean;

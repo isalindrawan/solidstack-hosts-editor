@@ -20,7 +20,10 @@ import {
   PaginationPrevious,
 } from "@/components/ui/pagination";
 import { getPaginationItems } from "@/components/ui/pagination-utils";
-import type { DuplicateRemovalReason, DuplicatesPreview } from "@/types";
+import type {
+  DuplicateRemovalReason,
+  DuplicatesPreview,
+} from "@/types/hostsApi";
 
 const PAGE_SIZE = 50;
 

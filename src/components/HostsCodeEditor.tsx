@@ -16,7 +16,7 @@ import {
   syntaxHighlighting,
 } from "@codemirror/language";
 import { tags as t } from "@lezer/highlight";
-import type { RawSyntaxError } from "@/types";
+import type { RawSyntaxError } from "@/types/hostsApi";
 
 export interface HostsCodeEditorProps {
   value: string;

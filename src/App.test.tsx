@@ -5,7 +5,7 @@ import { emit } from "@tauri-apps/api/event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import App from "./App";
 import { validateCustomDnsServerInput } from "./DnsServersDialog";
-import type { HostEntry, HostsDocument, LoadedHosts } from "./types";
+import type { HostEntry, HostsDocument, LoadedHosts } from "@/types/hostsApi";
 
 const SYSTEM_HOSTS_PATH = "C:\\Windows\\System32\\drivers\\etc\\hosts";
 

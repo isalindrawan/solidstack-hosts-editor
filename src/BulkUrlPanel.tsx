@@ -6,13 +6,8 @@ import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
 import { Select } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
-import type { DnsARecord, DnsLookupResult, DnsServer } from "./types";
-
-export interface BulkReadyEntry {
-  hostname: string;
-  record: DnsARecord;
-  serverName: string;
-}
+import type { DnsLookupResult, DnsServer } from "@/types/dnsApi";
+import type { BulkReadyEntry } from "@/types/editorState";
 
 interface BulkRowState {
   result: DnsLookupResult;

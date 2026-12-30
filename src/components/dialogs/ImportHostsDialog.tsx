@@ -9,7 +9,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
-import type { ImportHostsPreview } from "@/types";
+import type { ImportHostsPreview } from "@/types/hostsApi";
 
 export interface ImportHostsDialogProps {
   preview: ImportHostsPreview;

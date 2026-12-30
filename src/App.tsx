@@ -15,7 +15,7 @@ import { Button } from "@/components/ui/button";
 import { AppMenubar } from "@/components/AppMenubar";
 import { QuickActionBar } from "@/components/QuickActionBar";
 import { HostsCodeEditor } from "@/components/HostsCodeEditor";
-import { HostsTable, type EditDraft } from "@/components/HostsTable";
+import { HostsTable } from "@/components/HostsTable";
 import { AddEntryDialog } from "@/components/dialogs/AddEntryDialog";
 import { AddFromUrlDialog } from "@/components/dialogs/AddFromUrlDialog";
 import { IpPickerDialog } from "@/components/dialogs/IpPickerDialog";
@@ -24,11 +24,7 @@ import { ResolveConflictsDialog } from "@/components/dialogs/ResolveConflictsDia
 import { ImportHostsDialog } from "@/components/dialogs/ImportHostsDialog";
 import { AboutDialog } from "@/components/dialogs/AboutDialog";
 import { RestoreBackupDialog } from "@/components/dialogs/RestoreBackupDialog";
-import {
-  UnsavedChangesDialog,
-  type PendingUnsavedAction,
-} from "@/components/dialogs/UnsavedChangesDialog";
-import type { BulkReadyEntry } from "@/BulkUrlPanel";
+import { UnsavedChangesDialog } from "@/components/dialogs/UnsavedChangesDialog";
 import { DnsServersDialog } from "@/DnsServersDialog";
 import {
   computeFilterCounts,
@@ -37,58 +33,53 @@ import {
   getEntryIssueFlagsMap,
   mergeImportedDocument,
   sortEntries,
-  type QuickFilter,
-  type SortColumn,
-  type SortState,
 } from "@/entryFilters";
 import {
   BUILTIN_DNS_PRESETS,
   DEFAULT_DNS_SERVER_ID,
-  type AppSettings,
-  type BackupContent,
-  type BackupEntry,
-  type ConflictResolutionChoice,
-  type ConflictsPreview,
-  type DnsARecord,
-  type DnsFlushResult,
-  type DnsLookupResult,
-  type DnsServer,
-  type DuplicatesPreview,
-  type EditorView,
-  type HostEntry,
-  type HostsDocument,
-  type ImportHostsPreview,
-  type LoadedHosts,
-  type LookupMetadata,
-  type ParseRawResult,
-  type RawSyntaxError,
-  type ResolveConflictsResult,
-  type RestoredBackup,
-  type SavedHosts,
-  type ThemePreference,
-  type UpsertResult,
-  type ValidationError,
-} from "@/types";
-
-interface DocumentHistory {
-  past: HostsDocument[];
-  present: HostsDocument;
-  future: HostsDocument[];
-}
-
-interface IpPickerState {
-  hostname: string;
-  serverName: string;
-  records: DnsARecord[];
-  targetEntryId?: string;
-}
-
-interface FeedbackBanner {
-  kind: "success" | "error";
-  message: string;
-}
-
-const PAGE_SIZE = 200;
+} from "@/constants/dnsPresets";
+import { PAGE_SIZE } from "@/constants/editor";
+import type {
+  BackupContent,
+  BackupEntry,
+  RestoredBackup,
+} from "@/types/backupApi";
+import type {
+  DnsARecord,
+  DnsFlushResult,
+  DnsLookupResult,
+  DnsServer,
+  LookupMetadata,
+} from "@/types/dnsApi";
+import type {
+  BulkReadyEntry,
+  DocumentHistory,
+  EditDraft,
+  EditorView,
+  FeedbackBanner,
+  FileMeta,
+  IpPickerState,
+  PendingUnsavedAction,
+  QuickFilter,
+  SortColumn,
+  SortState,
+} from "@/types/editorState";
+import type {
+  ConflictResolutionChoice,
+  ConflictsPreview,
+  DuplicatesPreview,
+  HostEntry,
+  HostsDocument,
+  ImportHostsPreview,
+  LoadedHosts,
+  ParseRawResult,
+  RawSyntaxError,
+  ResolveConflictsResult,
+  SavedHosts,
+  UpsertResult,
+  ValidationError,
+} from "@/types/hostsApi";
+import type { AppSettings, ThemePreference } from "@/types/settingsApi";
 
 function getLookupMetaKey(id: string, ip: string, hostname: string): string {
   return `${id}:${ip}:${hostname}`;
@@ -172,10 +163,7 @@ function isEditableTarget(target: EventTarget | null): boolean {
 }
 
 function App() {
-  const [fileMeta, setFileMeta] = useState<{
-    path: string;
-    isSystemHosts: boolean;
-  } | null>(null);
+  const [fileMeta, setFileMeta] = useState<FileMeta | null>(null);
   const [savedDocument, setSavedDocument] = useState<HostsDocument | null>(
     null,
   );

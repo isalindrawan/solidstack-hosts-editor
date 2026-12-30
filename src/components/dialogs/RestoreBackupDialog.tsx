@@ -9,7 +9,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { cn } from "@/lib/utils";
-import type { BackupContent, BackupEntry } from "@/types";
+import type { BackupContent, BackupEntry } from "@/types/backupApi";
 
 export interface RestoreBackupDialogProps {
   backups: BackupEntry[];

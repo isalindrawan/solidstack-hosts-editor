@@ -14,7 +14,7 @@ import {
 import { Button } from "@/components/ui/button";
 import { Separator } from "@/components/ui/separator";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import type { EditorView } from "@/types";
+import type { EditorView } from "@/types/editorState";
 
 export interface QuickActionBarProps {
   hasDocument: boolean;

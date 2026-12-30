@@ -12,8 +12,9 @@ import {
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select } from "@/components/ui/select";
-import { BulkUrlPanel, type BulkReadyEntry } from "@/BulkUrlPanel";
-import type { DnsServer } from "@/types";
+import { BulkUrlPanel } from "@/BulkUrlPanel";
+import type { DnsServer } from "@/types/dnsApi";
+import type { BulkReadyEntry } from "@/types/editorState";
 
 export interface AddFromUrlDialogProps {
   mode: "single" | "bulk";

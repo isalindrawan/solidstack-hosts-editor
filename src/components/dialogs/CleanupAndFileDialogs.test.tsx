@@ -7,7 +7,7 @@ import type {
   ConflictsPreview,
   DuplicatesPreview,
   ImportHostsPreview,
-} from "@/types";
+} from "@/types/hostsApi";
 
 describe("Cleanup and File Dialogs", () => {
   it("RemoveDuplicatesDialog displays duplicate groups and calls onConfirm", () => {

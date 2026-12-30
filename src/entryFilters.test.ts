@@ -8,7 +8,7 @@ import {
   mergeImportedDocument,
   sortEntries,
 } from "./entryFilters";
-import type { HostEntry, HostsDocument } from "./types";
+import type { HostEntry, HostsDocument } from "@/types/hostsApi";
 
 function makeEntry(
   id: string,

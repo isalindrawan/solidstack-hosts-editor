@@ -8,7 +8,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 
-export type PendingUnsavedAction = "open" | "close" | "restore";
+import type { PendingUnsavedAction } from "@/types/editorState";
 
 export interface UnsavedChangesDialogProps {
   action: PendingUnsavedAction;

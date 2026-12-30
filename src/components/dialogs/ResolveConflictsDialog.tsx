@@ -21,7 +21,10 @@ import {
 } from "@/components/ui/pagination";
 import { getPaginationItems } from "@/components/ui/pagination-utils";
 import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
-import type { ConflictResolutionChoice, ConflictsPreview } from "@/types";
+import type {
+  ConflictResolutionChoice,
+  ConflictsPreview,
+} from "@/types/hostsApi";
 
 const PAGE_SIZE = 50;
 const SKIP_VALUE = "__skip__";
