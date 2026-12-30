@@ -1,20 +1,6 @@
 import type { DnsARecord } from "@/types/dnsApi";
-import type { HostsDocument } from "@/types/hostsApi";
 
 export type EditorView = "table" | "raw";
-
-export interface DocumentHistory {
-  past: HostsDocument[];
-  present: HostsDocument;
-  future: HostsDocument[];
-}
-
-export interface IpPickerState {
-  hostname: string;
-  serverName: string;
-  records: DnsARecord[];
-  targetEntryId?: string;
-}
 
 export interface FeedbackBanner {
   kind: "success" | "error";

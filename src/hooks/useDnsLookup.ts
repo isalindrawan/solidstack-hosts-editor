@@ -10,12 +10,15 @@ import { getLookupMetaKey } from "@/helpers/hostsDocument";
 import { lookupDnsSingle } from "@/services/dnsService";
 import { upsertHostEntry } from "@/services/hostsService";
 import type { DnsARecord, DnsServer, LookupMetadata } from "@/types/dnsApi";
-import type {
-  BulkReadyEntry,
-  FeedbackBanner,
-  IpPickerState,
-} from "@/types/editorState";
+import type { BulkReadyEntry, FeedbackBanner } from "@/types/editorState";
 import type { HostEntry, HostsDocument } from "@/types/hostsApi";
+
+export interface IpPickerState {
+  hostname: string;
+  serverName: string;
+  records: DnsARecord[];
+  targetEntryId?: string;
+}
 
 export interface UseDnsLookupOptions {
   currentDocument: HostsDocument | null;

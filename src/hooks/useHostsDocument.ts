@@ -28,7 +28,6 @@ import {
   serializeHosts,
 } from "@/services/hostsService";
 import type {
-  DocumentHistory,
   EditorView,
   FeedbackBanner,
   FileMeta,
@@ -41,6 +40,12 @@ import type {
   RawSyntaxError,
   ValidationError,
 } from "@/types/hostsApi";
+
+export interface DocumentHistory {
+  past: HostsDocument[];
+  present: HostsDocument;
+  future: HostsDocument[];
+}
 
 export interface BeforeEditMutationOptions {
   clearSelection?: boolean;
