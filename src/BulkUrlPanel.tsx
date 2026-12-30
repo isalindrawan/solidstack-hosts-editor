@@ -6,6 +6,7 @@ import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
 import { Select } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
+import { extractErrorMessage } from "@/helpers/errorUtils";
 import type { DnsLookupResult, DnsServer } from "@/types/dnsApi";
 import type { BulkReadyEntry } from "@/types/editorState";
 
@@ -106,7 +107,7 @@ export function BulkUrlPanel({
       );
     } catch (err) {
       if (lookupGenRef.current !== gen) return;
-      setError(err instanceof Error ? err.message : String(err));
+      setError(extractErrorMessage(err));
     } finally {
       if (lookupGenRef.current === gen) {
         setLoading(false);
@@ -157,7 +158,7 @@ export function BulkUrlPanel({
       );
     } catch (err) {
       if (lookupGenRef.current !== gen) return;
-      const message = err instanceof Error ? err.message : String(err);
+      const message = extractErrorMessage(err);
       setRows((prev) =>
         prev.map((row, i) =>
           i === index
@@ -178,7 +179,7 @@ export function BulkUrlPanel({
     try {
       await onApplyAll(readyItems);
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      setError(extractErrorMessage(err));
     }
   }
 

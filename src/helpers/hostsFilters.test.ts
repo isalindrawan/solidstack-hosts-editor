@@ -1,13 +1,13 @@
 import { describe, expect, it } from "vitest";
 import {
-  canonicalizeIp,
   computeFilterCounts,
   cycleSortState,
   filterEntries,
   getEntryIssueFlagsMap,
   mergeImportedDocument,
   sortEntries,
-} from "./entryFilters";
+} from "@/helpers/hostsFilters";
+import { canonicalizeIp } from "@/helpers/ipUtils";
 import type { HostEntry, HostsDocument } from "@/types/hostsApi";
 
 function makeEntry(
@@ -20,7 +20,7 @@ function makeEntry(
   return { kind: "entry", id, enabled, ip, hostname, comment };
 }
 
-describe("entryFilters (split duplicates & conflicts + import merge)", () => {
+describe("hostsFilters (split duplicates & conflicts + import merge)", () => {
   it("flags exact IP+hostname duplicates while allowing same IP with different subdomains", () => {
     const entries = [
       makeEntry("entry-1", "172.67.147.43", "en.example.com"),

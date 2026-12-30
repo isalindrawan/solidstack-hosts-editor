@@ -32,6 +32,7 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
+import { getLookupMetaKey } from "@/helpers/hostsDocument";
 import { cn } from "@/lib/utils";
 import type { LookupMetadata } from "@/types/dnsApi";
 import type {
@@ -80,10 +81,6 @@ export interface HostsTableProps {
   onCancelEdit: () => void;
   onDeleteEntry: (id: string) => void;
   onRelookupRow: (entry: HostEntry) => void;
-}
-
-function getLookupMetaKey(id: string, ip: string, hostname: string): string {
-  return `${id}:${ip}:${hostname}`;
 }
 
 export function HostsTable({

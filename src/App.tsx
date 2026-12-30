@@ -27,13 +27,24 @@ import { RestoreBackupDialog } from "@/components/dialogs/RestoreBackupDialog";
 import { UnsavedChangesDialog } from "@/components/dialogs/UnsavedChangesDialog";
 import { DnsServersDialog } from "@/DnsServersDialog";
 import {
+  extractErrorMessage,
+  isValidationSaveError,
+} from "@/helpers/errorUtils";
+import {
+  documentsEqual,
+  getLookupMetaKey,
+  isEditableTarget,
+  normalizeLineEndings,
+  resolveTheme,
+} from "@/helpers/hostsDocument";
+import {
   computeFilterCounts,
   cycleSortState,
   filterEntries,
   getEntryIssueFlagsMap,
   mergeImportedDocument,
   sortEntries,
-} from "@/entryFilters";
+} from "@/helpers/hostsFilters";
 import {
   BUILTIN_DNS_PRESETS,
   DEFAULT_DNS_SERVER_ID,
@@ -80,87 +91,6 @@ import type {
   ValidationError,
 } from "@/types/hostsApi";
 import type { AppSettings, ThemePreference } from "@/types/settingsApi";
-
-function getLookupMetaKey(id: string, ip: string, hostname: string): string {
-  return `${id}:${ip}:${hostname}`;
-}
-
-function isValidationSaveError(
-  err: unknown,
-): err is { kind: "validation"; errors: ValidationError[] } {
-  return (
-    typeof err === "object" &&
-    err !== null &&
-    (err as { kind?: unknown }).kind === "validation" &&
-    Array.isArray((err as { errors?: unknown }).errors)
-  );
-}
-
-function extractErrorMessage(err: unknown): string {
-  if (typeof err === "string") return err;
-  if (err instanceof Error) return err.message;
-  if (
-    typeof err === "object" &&
-    err !== null &&
-    "message" in err &&
-    typeof (err as { message?: unknown }).message === "string"
-  ) {
-    return (err as { message: string }).message;
-  }
-  return String(err);
-}
-
-function getSystemTheme(): "dark" | "light" {
-  return window.matchMedia("(prefers-color-scheme: dark)").matches
-    ? "dark"
-    : "light";
-}
-
-function resolveTheme(preference: ThemePreference): "dark" | "light" {
-  return preference === "system" ? getSystemTheme() : preference;
-}
-
-function normalizeLineEndings(text: string): string {
-  return text.replace(/\r\n/g, "\n");
-}
-
-function documentsEqual(a: HostsDocument, b: HostsDocument): boolean {
-  if (a === b) return true;
-  const aNodes = a.nodes;
-  const bNodes = b.nodes;
-  if (aNodes.length !== bNodes.length) return false;
-  for (let i = 0; i < aNodes.length; i += 1) {
-    const x = aNodes[i];
-    const y = bNodes[i];
-    if (x === y) continue;
-    if (x.kind !== y.kind) return false;
-    if (x.kind === "entry" && y.kind === "entry") {
-      if (
-        x.id !== y.id ||
-        x.enabled !== y.enabled ||
-        x.ip !== y.ip ||
-        x.hostname !== y.hostname ||
-        (x.comment ?? null) !== (y.comment ?? null)
-      ) {
-        return false;
-      }
-    } else if (x.kind !== "entry" && y.kind !== "entry") {
-      if (x.raw !== y.raw) return false;
-    }
-  }
-  return true;
-}
-
-function isEditableTarget(target: EventTarget | null): boolean {
-  if (!(target instanceof HTMLElement)) return false;
-  const tag = target.tagName;
-  return (
-    tag === "INPUT" ||
-    tag === "TEXTAREA" ||
-    tag === "SELECT" ||
-    target.isContentEditable
-  );
-}
 
 function App() {
   const [fileMeta, setFileMeta] = useState<FileMeta | null>(null);

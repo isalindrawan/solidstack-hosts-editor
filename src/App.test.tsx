@@ -4,7 +4,7 @@ import { clearMocks, mockIPC, mockWindows } from "@tauri-apps/api/mocks";
 import { emit } from "@tauri-apps/api/event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import App from "./App";
-import { validateCustomDnsServerInput } from "./DnsServersDialog";
+import { validateCustomDnsServerInput } from "@/helpers/dnsValidation";
 import type { HostEntry, HostsDocument, LoadedHosts } from "@/types/hostsApi";
 
 const SYSTEM_HOSTS_PATH = "C:\\Windows\\System32\\drivers\\etc\\hosts";
