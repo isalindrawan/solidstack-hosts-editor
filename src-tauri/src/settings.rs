@@ -1,4 +1,4 @@
-use crate::dns::{DnsServer, DEFAULT_DNS_SERVER_ID};
+use crate::dns::{DEFAULT_DNS_SERVER_ID, DnsServer};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]

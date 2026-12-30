@@ -1,11 +1,11 @@
 use host_editor_lib::dns::{
-    builtin_dns_servers, decode_a_response, encode_a_query, extract_hostname_from_input,
-    validate_custom_dns_server, DnsARecord, DnsProtocol, DnsResolver, DnsServer,
-    DEFAULT_DNS_SERVER_ID,
+    DEFAULT_DNS_SERVER_ID, DnsARecord, DnsProtocol, DnsResolver, DnsServer, builtin_dns_servers,
+    decode_a_response, encode_a_query, extract_hostname_from_input, validate_custom_dns_server,
 };
 use host_editor_lib::flusher::DnsFlusher;
 use host_editor_lib::hosts::{
-    DedupRemovalReason, HostEntry, HostsNode, UpsertAction, ValidationField,
+    HostEntry, HostsNode, UpsertAction, ValidationField, parse_raw_hosts, serialize_hosts,
+    upsert_entry,
 };
 use host_editor_lib::service::{AppService, SaveError};
 use host_editor_lib::settings::{AppSettings, ThemePreference};
@@ -149,11 +149,11 @@ fn disambiguates_disabled_entries_from_prose_comments() {
     let loaded = service.load_hosts(None).expect("load hosts");
 
     assert_eq!(loaded.document.nodes.len(), 9);
-    for i in 0..6 {
+    for (i, node) in loaded.document.nodes.iter().enumerate().take(6) {
         assert!(
-            matches!(&loaded.document.nodes[i], HostsNode::Comment { .. }),
+            matches!(node, HostsNode::Comment { .. }),
             "expected node {i} to be Comment, got {:?}",
-            loaded.document.nodes[i]
+            node
         );
     }
 
@@ -290,19 +290,21 @@ fn upsert_appends_new_active_entry_when_hostname_does_not_exist() {
     let service = AppService::new(hosts_path, dir.path().join("appdata"));
     let loaded = service.load_hosts(None).expect("load hosts");
 
-    let result = service
-        .upsert_host_entry(
-            loaded.document,
-            "10.0.0.9".to_string(),
-            "New-Service.Local".to_string(),
-            Some("new service".to_string()),
-        )
-        .expect("upsert new entry");
+    let result = upsert_entry(
+        loaded.document,
+        "10.0.0.9",
+        "New-Service.Local",
+        Some("new service"),
+    )
+    .expect("upsert new entry");
 
     assert_eq!(result.action, UpsertAction::Added);
     assert_eq!(result.removed_duplicates, 0);
     assert_eq!(result.document.nodes.len(), 4);
-    assert!(matches!(&result.document.nodes[0], HostsNode::Comment { .. }));
+    assert!(matches!(
+        &result.document.nodes[0],
+        HostsNode::Comment { .. }
+    ));
     assert!(matches!(&result.document.nodes[1], HostsNode::Blank { .. }));
     assert_eq!(
         entry_tuple(&result.document.nodes[2]),
@@ -340,13 +342,7 @@ fn upsert_updates_existing_active_entry_in_place_case_insensitively() {
     let loaded = service.load_hosts(None).expect("load hosts");
 
     // Updating without comment preserves existing comment
-    let first = service
-        .upsert_host_entry(
-            loaded.document,
-            "10.0.0.2".to_string(),
-            "API.EXAMPLE.COM".to_string(),
-            None,
-        )
+    let first = upsert_entry(loaded.document, "10.0.0.2", "API.EXAMPLE.COM", None)
         .expect("upsert active entry without comment");
 
     assert_eq!(first.action, UpsertAction::Updated);
@@ -362,14 +358,13 @@ fn upsert_updates_existing_active_entry_in_place_case_insensitively() {
     );
 
     // Updating with comment replaces comment and trims trailing dot
-    let second = service
-        .upsert_host_entry(
-            first.document,
-            "10.0.0.3".to_string(),
-            "api.example.com.".to_string(),
-            Some("updated".to_string()),
-        )
-        .expect("upsert active entry with comment");
+    let second = upsert_entry(
+        first.document,
+        "10.0.0.3",
+        "api.example.com.",
+        Some("updated"),
+    )
+    .expect("upsert active entry with comment");
 
     assert_eq!(second.action, UpsertAction::Updated);
     assert_eq!(second.removed_duplicates, 0);
@@ -388,13 +383,7 @@ fn upsert_updates_and_auto_enables_existing_disabled_entry() {
     let service = AppService::new(hosts_path, dir.path().join("appdata"));
     let loaded = service.load_hosts(None).expect("load hosts");
 
-    let result = service
-        .upsert_host_entry(
-            loaded.document,
-            "10.0.0.8".to_string(),
-            "STAGING.local".to_string(),
-            None,
-        )
+    let result = upsert_entry(loaded.document, "10.0.0.8", "STAGING.local", None)
         .expect("upsert disabled entry");
 
     assert_eq!(result.action, UpsertAction::Reenabled);
@@ -422,13 +411,7 @@ fn upsert_consolidates_multiple_matches_preferring_last_active() {
     let service = AppService::new(hosts_path, dir.path().join("appdata"));
     let loaded = service.load_hosts(None).expect("load hosts");
 
-    let result = service
-        .upsert_host_entry(
-            loaded.document,
-            "9.9.9.9".to_string(),
-            "dup.local".to_string(),
-            Some("fresh".to_string()),
-        )
+    let result = upsert_entry(loaded.document, "9.9.9.9", "dup.local", Some("fresh"))
         .expect("upsert multi-match active");
 
     assert_eq!(result.action, UpsertAction::Updated);
@@ -458,13 +441,7 @@ fn upsert_consolidates_multiple_disabled_matches_preferring_last_disabled() {
     let service = AppService::new(hosts_path, dir.path().join("appdata"));
     let loaded = service.load_hosts(None).expect("load hosts");
 
-    let result = service
-        .upsert_host_entry(
-            loaded.document,
-            "8.8.8.8".to_string(),
-            "old.local".to_string(),
-            None,
-        )
+    let result = upsert_entry(loaded.document, "8.8.8.8", "old.local", None)
         .expect("upsert multi-match disabled");
 
     assert_eq!(result.action, UpsertAction::Reenabled);
@@ -489,23 +466,9 @@ fn upsert_rejects_blank_ip_or_hostname() {
     let service = AppService::new(hosts_path, dir.path().join("appdata"));
     let loaded = service.load_hosts(None).expect("load hosts");
 
-    assert!(service
-        .upsert_host_entry(
-            loaded.document.clone(),
-            "   ".to_string(),
-            "example.com".to_string(),
-            None,
-        )
-        .is_err());
+    assert!(upsert_entry(loaded.document.clone(), "   ", "example.com", None).is_err());
 
-    assert!(service
-        .upsert_host_entry(
-            loaded.document,
-            "127.0.0.1".to_string(),
-            "  .  ".to_string(),
-            None,
-        )
-        .is_err());
+    assert!(upsert_entry(loaded.document, "127.0.0.1", "  .  ", None).is_err());
 }
 
 #[test]
@@ -585,18 +548,26 @@ fn save_hosts_blocks_invalid_ip_and_hostname_for_active_and_disabled_entries() {
     match err {
         SaveError::Validation { errors } => {
             assert_eq!(errors.len(), 4);
-            assert!(errors
-                .iter()
-                .any(|e| e.entry_id == "entry-1" && e.field == ValidationField::Ip));
-            assert!(errors
-                .iter()
-                .any(|e| e.entry_id == "entry-2" && e.field == ValidationField::Hostname));
-            assert!(errors
-                .iter()
-                .any(|e| e.entry_id == "entry-3" && e.field == ValidationField::Ip));
-            assert!(errors
-                .iter()
-                .any(|e| e.entry_id == "entry-3" && e.field == ValidationField::Hostname));
+            assert!(
+                errors
+                    .iter()
+                    .any(|e| e.entry_id == "entry-1" && e.field == ValidationField::Ip)
+            );
+            assert!(
+                errors
+                    .iter()
+                    .any(|e| e.entry_id == "entry-2" && e.field == ValidationField::Hostname)
+            );
+            assert!(
+                errors
+                    .iter()
+                    .any(|e| e.entry_id == "entry-3" && e.field == ValidationField::Ip)
+            );
+            assert!(
+                errors
+                    .iter()
+                    .any(|e| e.entry_id == "entry-3" && e.field == ValidationField::Hostname)
+            );
         }
         other => panic!("expected SaveError::Validation, got {:?}", other),
     }
@@ -615,14 +586,13 @@ fn save_hosts_supports_save_as_to_new_path_and_reopening_it() {
 
     let service = AppService::new(sys_hosts.clone(), dir.path().join("appdata"));
     let loaded = service.load_hosts(None).expect("load system hosts");
-    let upserted = service
-        .upsert_host_entry(
-            loaded.document,
-            "10.10.0.5".to_string(),
-            "custom.env.local".to_string(),
-            Some("exported".to_string()),
-        )
-        .expect("upsert");
+    let upserted = upsert_entry(
+        loaded.document,
+        "10.10.0.5",
+        "custom.env.local",
+        Some("exported"),
+    )
+    .expect("upsert");
 
     let saved = service
         .save_hosts(export_hosts.clone(), &upserted.document, Some(false))
@@ -667,7 +637,7 @@ fn serialize_and_parse_raw_hosts_round_trip_preserves_structure() {
     let service = AppService::new(hosts_path, dir.path().join("appdata"));
     let loaded = service.load_hosts(None).expect("load hosts");
 
-    let serialized = service.serialize_hosts(&loaded.document);
+    let serialized = serialize_hosts(&loaded.document);
     assert_eq!(serialized, initial);
 
     let edited_raw = concat!(
@@ -677,9 +647,13 @@ fn serialize_and_parse_raw_hosts_round_trip_preserves_structure() {
         "10.0.0.5\tstaging.local # now active\r\n",
         "192.168.1.20\tapp.local web.local # split\r\n",
     );
-    let parsed = service.parse_raw_hosts(edited_raw);
+    let parsed = parse_raw_hosts(edited_raw);
 
-    assert!(parsed.errors.is_empty(), "expected no errors, got {:?}", parsed.errors);
+    assert!(
+        parsed.errors.is_empty(),
+        "expected no errors, got {:?}",
+        parsed.errors
+    );
     assert_eq!(parsed.document.nodes.len(), 6);
     assert!(matches!(
         &parsed.document.nodes[0],
@@ -706,9 +680,6 @@ fn serialize_and_parse_raw_hosts_round_trip_preserves_structure() {
 
 #[test]
 fn parse_raw_hosts_reports_line_level_errors_for_malformed_active_lines_only() {
-    let dir = TempDir::new("raw-errors");
-    let service = AppService::new(dir.path().join("hosts"), dir.path().join("appdata"));
-
     let raw = concat!(
         "# Prose comment with 999.999.999.999 is not an error\r\n",
         "\r\n",
@@ -719,7 +690,7 @@ fn parse_raw_hosts_reports_line_level_errors_for_malformed_active_lines_only() {
         "# 10.0.0.3\tdisabled-valid.local\r\n",
     );
 
-    let parsed = service.parse_raw_hosts(raw);
+    let parsed = parse_raw_hosts(raw);
 
     assert_eq!(parsed.errors.len(), 3);
     assert_eq!(parsed.errors[0].line, 4);
@@ -728,198 +699,6 @@ fn parse_raw_hosts_reports_line_level_errors_for_malformed_active_lines_only() {
     assert!(parsed.errors[1].message.to_lowercase().contains("hostname"));
     assert_eq!(parsed.errors[2].line, 6);
     assert!(parsed.errors[2].message.contains("bad_host!.local"));
-}
-
-#[test]
-fn preview_deduplication_returns_empty_when_no_duplicates_or_conflicts_exist() {
-    let dir = TempDir::new("dedup-empty");
-    let hosts_path = dir.path().join("hosts");
-    let content = concat!(
-        "# Header comment\r\n",
-        "\r\n",
-        "127.0.0.1\tlocalhost # loopback\r\n",
-        "# 10.0.0.5\tstaging.local\r\n",
-    );
-    fs::write(&hosts_path, content).unwrap();
-
-    let service = AppService::new(hosts_path, dir.path().join("appdata"));
-    let loaded = service.load_hosts(None).expect("load hosts");
-    let original = loaded.document.clone();
-
-    let preview = service.preview_deduplication(&loaded.document);
-
-    assert!(preview.groups.is_empty());
-    assert_eq!(preview.total_removed, 0);
-    assert_eq!(preview.document, original);
-    assert_eq!(loaded.document, original);
-}
-
-#[test]
-fn preview_deduplication_flags_exact_duplicates_and_preserves_comments_and_blanks() {
-    let dir = TempDir::new("dedup-exact");
-    let hosts_path = dir.path().join("hosts");
-    let content = concat!(
-        "# Top comment\r\n",
-        "\r\n",
-        "127.0.0.1\tAPI.LOCAL # first\r\n",
-        "10.0.0.1\tunique.local\r\n",
-        "# Middle prose comment\r\n",
-        "127.0.0.1\tapi.local # second\r\n",
-    );
-    fs::write(&hosts_path, content).unwrap();
-
-    let service = AppService::new(hosts_path, dir.path().join("appdata"));
-    let loaded = service.load_hosts(None).expect("load hosts");
-
-    let preview = service.preview_deduplication(&loaded.document);
-
-    assert_eq!(preview.total_removed, 1);
-    assert_eq!(preview.groups.len(), 1);
-    let group = &preview.groups[0];
-    assert_eq!(group.hostname, "api.local");
-    assert_eq!(group.survivor.ip, "127.0.0.1");
-    assert_eq!(group.survivor.comment.as_deref(), Some("second"));
-    assert_eq!(group.removed.len(), 1);
-    assert_eq!(group.removed[0].reason, DedupRemovalReason::ExactDuplicate);
-    assert_eq!(group.removed[0].entry.comment.as_deref(), Some("first"));
-
-    // Blank lines and prose comments remain untouched in exact order
-    assert_eq!(preview.document.nodes.len(), 5);
-    assert!(matches!(
-        &preview.document.nodes[0],
-        HostsNode::Comment { raw } if raw == "# Top comment"
-    ));
-    assert!(matches!(&preview.document.nodes[1], HostsNode::Blank { .. }));
-    assert_eq!(
-        entry_tuple(&preview.document.nodes[2]),
-        Some((true, "10.0.0.1", "unique.local", None))
-    );
-    assert!(matches!(
-        &preview.document.nodes[3],
-        HostsNode::Comment { raw } if raw == "# Middle prose comment"
-    ));
-    assert_eq!(
-        entry_tuple(&preview.document.nodes[4]),
-        Some((true, "127.0.0.1", "api.local", Some("second")))
-    );
-}
-
-#[test]
-fn preview_deduplication_consolidates_ip_conflicts_keeping_bottom_most_entry() {
-    let dir = TempDir::new("dedup-conflict");
-    let hosts_path = dir.path().join("hosts");
-    let content = concat!(
-        "10.0.0.1\tservice.local # oldest\r\n",
-        "10.0.0.2\tSERVICE.LOCAL # middle\r\n",
-        "10.0.0.3\tservice.local # newest\r\n",
-    );
-    fs::write(&hosts_path, content).unwrap();
-
-    let service = AppService::new(hosts_path, dir.path().join("appdata"));
-    let loaded = service.load_hosts(None).expect("load hosts");
-
-    let preview = service.preview_deduplication(&loaded.document);
-
-    assert_eq!(preview.total_removed, 2);
-    assert_eq!(preview.groups.len(), 1);
-    let group = &preview.groups[0];
-    assert_eq!(group.hostname, "service.local");
-    assert_eq!(group.survivor.ip, "10.0.0.3");
-    assert_eq!(group.removed.len(), 2);
-    assert_eq!(group.removed[0].entry.ip, "10.0.0.1");
-    assert_eq!(group.removed[0].reason, DedupRemovalReason::SupersededIp);
-    assert_eq!(group.removed[1].entry.ip, "10.0.0.2");
-    assert_eq!(group.removed[1].reason, DedupRemovalReason::SupersededIp);
-
-    assert_eq!(preview.document.nodes.len(), 1);
-    assert_eq!(
-        entry_tuple(&preview.document.nodes[0]),
-        Some((true, "10.0.0.3", "service.local", Some("newest")))
-    );
-}
-
-#[test]
-fn preview_deduplication_prioritizes_last_active_over_disabled_entries() {
-    let dir = TempDir::new("dedup-active-priority");
-    let hosts_path = dir.path().join("hosts");
-    let content = concat!(
-        "# 1.1.1.1\tapp.local # leading disabled\r\n",
-        "2.2.2.2\tapp.local # older active diff ip\r\n",
-        "3.3.3.3\tapp.local # older active same ip\r\n",
-        "3.3.3.3\tAPP.LOCAL # last active survivor\r\n",
-        "# 4.4.4.4\tapp.local # trailing disabled\r\n",
-    );
-    fs::write(&hosts_path, content).unwrap();
-
-    let service = AppService::new(hosts_path, dir.path().join("appdata"));
-    let loaded = service.load_hosts(None).expect("load hosts");
-
-    let preview = service.preview_deduplication(&loaded.document);
-
-    assert_eq!(preview.total_removed, 4);
-    assert_eq!(preview.groups.len(), 1);
-    let group = &preview.groups[0];
-    assert_eq!(group.hostname, "app.local");
-    assert!(group.survivor.enabled);
-    assert_eq!(group.survivor.ip, "3.3.3.3");
-    assert_eq!(group.survivor.comment.as_deref(), Some("last active survivor"));
-
-    let reasons: Vec<(&str, DedupRemovalReason)> = group
-        .removed
-        .iter()
-        .map(|r| (r.entry.ip.as_str(), r.reason))
-        .collect();
-    assert_eq!(
-        reasons,
-        vec![
-            ("1.1.1.1", DedupRemovalReason::DisabledShadow),
-            ("2.2.2.2", DedupRemovalReason::SupersededIp),
-            ("3.3.3.3", DedupRemovalReason::ExactDuplicate),
-            ("4.4.4.4", DedupRemovalReason::DisabledShadow),
-        ]
-    );
-
-    assert_eq!(preview.document.nodes.len(), 1);
-    assert_eq!(
-        entry_tuple(&preview.document.nodes[0]),
-        Some((true, "3.3.3.3", "APP.LOCAL", Some("last active survivor")))
-    );
-}
-
-#[test]
-fn preview_deduplication_keeps_last_disabled_when_all_entries_are_disabled() {
-    let dir = TempDir::new("dedup-all-disabled");
-    let hosts_path = dir.path().join("hosts");
-    let content = concat!(
-        "# 10.0.0.1\tpaused.local # old ip\r\n",
-        "# 10.0.0.2\tpaused.local # duplicate ip\r\n",
-        "# 10.0.0.2\tPAUSED.LOCAL # last disabled\r\n",
-    );
-    fs::write(&hosts_path, content).unwrap();
-
-    let service = AppService::new(hosts_path, dir.path().join("appdata"));
-    let loaded = service.load_hosts(None).expect("load hosts");
-
-    let preview = service.preview_deduplication(&loaded.document);
-
-    assert_eq!(preview.total_removed, 2);
-    assert_eq!(preview.groups.len(), 1);
-    let group = &preview.groups[0];
-    assert_eq!(group.hostname, "paused.local");
-    assert!(!group.survivor.enabled);
-    assert_eq!(group.survivor.ip, "10.0.0.2");
-    assert_eq!(group.survivor.comment.as_deref(), Some("last disabled"));
-
-    assert_eq!(group.removed[0].entry.ip, "10.0.0.1");
-    assert_eq!(group.removed[0].reason, DedupRemovalReason::SupersededIp);
-    assert_eq!(group.removed[1].entry.ip, "10.0.0.2");
-    assert_eq!(group.removed[1].reason, DedupRemovalReason::ExactDuplicate);
-
-    assert_eq!(preview.document.nodes.len(), 1);
-    assert_eq!(
-        entry_tuple(&preview.document.nodes[0]),
-        Some((false, "10.0.0.2", "PAUSED.LOCAL", Some("last disabled")))
-    );
 }
 
 #[test]
@@ -948,14 +727,7 @@ fn save_hosts_creates_timestamped_backup_with_metadata_in_app_data_dir() {
     assert!(service.list_backups().expect("list backups").is_empty());
 
     // Overwriting existing hosts file creates a backup in AppData/backups
-    let updated = service
-        .upsert_host_entry(
-            loaded.document,
-            "10.0.0.2".to_string(),
-            "app.local".to_string(),
-            None,
-        )
-        .expect("upsert");
+    let updated = upsert_entry(loaded.document, "10.0.0.2", "app.local", None).expect("upsert");
     let saved = service
         .save_hosts(hosts_path.clone(), &updated.document, None)
         .expect("save overwrite");
@@ -1073,7 +845,9 @@ fn restore_backup_restores_contents_and_rejects_invalid_backup_id() {
     // A safety backup of v2 was created before restoring v1
     let backups = service.list_backups().expect("list backups after restore");
     assert_eq!(backups.len(), 2);
-    let newest = service.read_backup(&backups[0].id).expect("read safety backup");
+    let newest = service
+        .read_backup(&backups[0].id)
+        .expect("read safety backup");
     assert!(newest.raw_text.contains("v2.local"));
 
     // Rejects path traversal and missing IDs
@@ -1102,7 +876,10 @@ fn auto_flush_dns_respects_setting_system_path_and_surfaces_errors() {
     assert_eq!(settings.theme, ThemePreference::Dark);
     assert!(settings.auto_flush_dns);
 
-    let doc = service.load_hosts(None).expect("load system hosts").document;
+    let doc = service
+        .load_hosts(None)
+        .expect("load system hosts")
+        .document;
 
     // Saving system hosts with auto_flush_dns=true invokes flusher
     let saved_sys = service
@@ -1392,7 +1169,7 @@ fn lookup_dns_single_dispatches_doh_and_udp_handles_single_multi_and_errors() {
         fake.clone(),
     );
 
-    let presets = service.list_dns_presets();
+    let presets = builtin_dns_servers();
     let doh_server = presets
         .iter()
         .find(|s| s.id == "cloudflare-doh")
@@ -1430,12 +1207,14 @@ fn lookup_dns_single_dispatches_doh_and_udp_handles_single_multi_and_errors() {
     // 4. Empty records -> clear error
     let empty = service.lookup_dns_single("empty.example.com", &doh_server);
     assert!(empty.records.is_empty());
-    assert!(empty
-        .error
-        .as_deref()
-        .unwrap()
-        .to_lowercase()
-        .contains("no ipv4"));
+    assert!(
+        empty
+            .error
+            .as_deref()
+            .unwrap()
+            .to_lowercase()
+            .contains("no ipv4")
+    );
 
     // 5. Malformed input -> error without invoking resolver
     let calls_before = fake.recorded_calls().len();
@@ -1486,16 +1265,17 @@ fn lookup_dns_bulk_ignores_blanks_deduplicates_preserving_order_and_handles_part
         fake.clone(),
     );
 
-    let server = service
-        .list_dns_presets()
+    let server = builtin_dns_servers()
         .into_iter()
         .find(|s| s.id == "cloudflare-doh")
         .unwrap();
 
     // All blank lines -> empty result
-    assert!(service
-        .lookup_dns_bulk(vec!["".to_string(), "   ".to_string()], &server)
-        .is_empty());
+    assert!(
+        service
+            .lookup_dns_bulk(vec!["".to_string(), "   ".to_string()], &server)
+            .is_empty()
+    );
 
     let inputs = vec![
         "   ".to_string(),
@@ -1533,11 +1313,8 @@ fn lookup_dns_bulk_ignores_blanks_deduplicates_preserving_order_and_handles_part
     assert!(results[3].error.as_deref().unwrap().contains("timed out"));
 
     // Each unique valid hostname was resolved exactly once
-    let mut resolved_hosts: Vec<String> = fake
-        .recorded_calls()
-        .into_iter()
-        .map(|(h, _)| h)
-        .collect();
+    let mut resolved_hosts: Vec<String> =
+        fake.recorded_calls().into_iter().map(|(h, _)| h).collect();
     resolved_hosts.sort();
     assert_eq!(
         resolved_hosts,
@@ -1588,7 +1365,7 @@ fn lookup_dns_bulk_resolves_concurrently_with_bounded_parallelism() {
         dir.path().join("appdata"),
         resolver.clone(),
     );
-    let server = service.list_dns_presets().into_iter().next().unwrap();
+    let server = builtin_dns_servers().into_iter().next().unwrap();
 
     let inputs: Vec<String> = (1..=12).map(|i| format!("host-{i}.example.com")).collect();
     let results = service.lookup_dns_bulk(inputs, &server);
@@ -1650,7 +1427,8 @@ fn validate_custom_dns_server_accepts_valid_doh_and_udp_tcp_and_rejects_invalid_
         "https://dns.example.com:99999/dns-query",
     ] {
         assert!(
-            validate_custom_dns_server(&make_server("Bad DoH", DnsProtocol::Doh, endpoint)).is_err(),
+            validate_custom_dns_server(&make_server("Bad DoH", DnsProtocol::Doh, endpoint))
+                .is_err(),
             "expected invalid DoH endpoint '{}'",
             endpoint
         );
@@ -1775,18 +1553,20 @@ fn custom_dns_servers_persist_validate_and_fallback_selection_when_deleted() {
     assert!(invalid_err.to_lowercase().contains("https"));
 
     // Reject built-in ID collision
-    assert!(service
-        .save_settings(&AppSettings {
-            custom_dns_servers: vec![DnsServer {
-                id: "cloudflare-doh".to_string(),
-                name: "Spoofed".to_string(),
-                protocol: DnsProtocol::Doh,
-                endpoint: "https://dns.example.com/dns-query".to_string(),
-                builtin: false,
-            }],
-            ..AppSettings::default()
-        })
-        .is_err());
+    assert!(
+        service
+            .save_settings(&AppSettings {
+                custom_dns_servers: vec![DnsServer {
+                    id: "cloudflare-doh".to_string(),
+                    name: "Spoofed".to_string(),
+                    protocol: DnsProtocol::Doh,
+                    endpoint: "https://dns.example.com/dns-query".to_string(),
+                    builtin: false,
+                }],
+                ..AppSettings::default()
+            })
+            .is_err()
+    );
 
     // Previously saved settings remain intact after rejected saves
     assert_eq!(service.load_settings().unwrap().custom_dns_servers.len(), 2);
@@ -1876,16 +1656,28 @@ fn lookup_dns_single_and_bulk_route_through_custom_endpoints_and_reject_invalid_
     };
     let bad_res = service.lookup_dns_single("private.example.com", &bad_custom);
     assert!(bad_res.records.is_empty());
-    assert!(bad_res.error.as_deref().unwrap().to_lowercase().contains("https"));
+    assert!(
+        bad_res
+            .error
+            .as_deref()
+            .unwrap()
+            .to_lowercase()
+            .contains("https")
+    );
     assert_eq!(fake.recorded_calls().len(), 2);
 
     let bad_bulk = service.lookup_dns_bulk(
-        vec!["private.example.com".to_string(), "intranet.corp".to_string()],
+        vec![
+            "private.example.com".to_string(),
+            "intranet.corp".to_string(),
+        ],
         &bad_custom,
     );
     assert_eq!(bad_bulk.len(), 2);
-    assert!(bad_bulk.iter().all(|r| r.records.is_empty()
-        && r.error.as_deref().unwrap().to_lowercase().contains("https")));
+    assert!(
+        bad_bulk.iter().all(|r| r.records.is_empty()
+            && r.error.as_deref().unwrap().to_lowercase().contains("https"))
+    );
     assert_eq!(fake.recorded_calls().len(), 2);
 }
 
@@ -1941,22 +1733,26 @@ fn lookup_dns_does_not_trust_client_builtin_flag_and_enforces_authoritative_pres
     };
     let single_err = service.lookup_dns_single("example.com", &forged_builtin);
     assert!(single_err.records.is_empty());
-    assert!(single_err
-        .error
-        .as_deref()
-        .unwrap()
-        .to_lowercase()
-        .contains("https"));
+    assert!(
+        single_err
+            .error
+            .as_deref()
+            .unwrap()
+            .to_lowercase()
+            .contains("https")
+    );
 
     let bulk_err = service.lookup_dns_bulk(vec!["example.com".to_string()], &forged_builtin);
     assert_eq!(bulk_err.len(), 1);
     assert!(bulk_err[0].records.is_empty());
-    assert!(bulk_err[0]
-        .error
-        .as_deref()
-        .unwrap()
-        .to_lowercase()
-        .contains("https"));
+    assert!(
+        bulk_err[0]
+            .error
+            .as_deref()
+            .unwrap()
+            .to_lowercase()
+            .contains("https")
+    );
 
     // Resolver was never invoked for forged invalid servers
     assert_eq!(fake.recorded_calls().len(), 2);
@@ -2073,7 +1869,7 @@ fn save_hosts_rejects_newline_injection_in_comments_and_serialize_sanitizes_newl
     assert_eq!(fs::read_to_string(&hosts_path).unwrap(), original);
 
     // Direct serialize_hosts also sanitizes embedded newlines so extra lines cannot be injected
-    let serialized = service.serialize_hosts(&loaded.document);
+    let serialized = serialize_hosts(&loaded.document);
     assert_eq!(serialized.lines().count(), 1);
     assert!(!serialized.contains("\n1.2.3.4"));
 }
@@ -2110,10 +1906,18 @@ fn preview_duplicates_groups_only_identical_canonical_ip_and_hostname_pairs() {
     assert_eq!(preview.total_removed, 2);
     assert_eq!(preview.groups.len(), 2);
     assert_eq!(preview.groups[0].hostname, "en.example.com");
-    assert_eq!(preview.groups[0].survivor.comment.as_deref(), Some("exact dup"));
+    assert_eq!(
+        preview.groups[0].survivor.comment.as_deref(),
+        Some("exact dup")
+    );
     assert_eq!(preview.groups[1].hostname, "ipv6.local");
     assert_eq!(preview.groups[1].survivor.ip, "::1");
-    let remaining: Vec<_> = preview.document.nodes.iter().filter_map(entry_tuple).collect();
+    let remaining: Vec<_> = preview
+        .document
+        .nodes
+        .iter()
+        .filter_map(entry_tuple)
+        .collect();
     assert_eq!(remaining.len(), 4);
 }
 
@@ -2150,7 +1954,12 @@ fn preview_and_resolve_conflicts_separates_ip_families_and_supports_skip() {
         ],
     );
     assert_eq!(result.removed_count, 2);
-    let remaining: Vec<_> = result.document.nodes.iter().filter_map(entry_tuple).collect();
+    let remaining: Vec<_> = result
+        .document
+        .nodes
+        .iter()
+        .filter_map(entry_tuple)
+        .collect();
     assert_eq!(remaining.len(), 5);
 }
 
@@ -2233,8 +2042,209 @@ fn read_hosts_for_import_counts_entries_and_drops_malformed_lines_with_warnings(
     assert_eq!(preview.entry_count, 2);
     assert_eq!(preview.errors.len(), 1);
     assert_eq!(preview.errors[0].line, 3);
-    let serialized = service.serialize_hosts(&preview.document);
+    let serialized = serialize_hosts(&preview.document);
     assert!(!serialized.contains("not-an-ip"));
     assert!(serialized.contains("alpha.local"));
     assert!(serialized.contains("beta.local"));
+}
+
+#[test]
+fn upsert_entry_preserves_dual_stack_ipv6_when_updating_ipv4() {
+    let raw = concat!(
+        "127.0.0.1\tlocalhost # ipv4\r\n",
+        "::1\tlocalhost # ipv6\r\n",
+    );
+    let doc = host_editor_lib::hosts::parse_hosts(raw);
+
+    let result = upsert_entry(doc, "127.0.0.2", "localhost", None).expect("upsert ipv4");
+    assert_eq!(result.action, UpsertAction::Updated);
+    assert_eq!(result.removed_duplicates, 0);
+
+    let entries: Vec<_> = result
+        .document
+        .nodes
+        .iter()
+        .filter_map(entry_tuple)
+        .collect();
+    assert_eq!(
+        entries,
+        vec![
+            (true, "127.0.0.2", "localhost", Some("ipv4")),
+            (true, "::1", "localhost", Some("ipv6")),
+        ]
+    );
+}
+
+#[test]
+fn load_hosts_decodes_utf16_le_and_non_utf8_windows_hosts_files() {
+    let dir = TempDir::new("non-utf8-hosts");
+    let utf16_path = dir.path().join("hosts_utf16");
+    let ansi_path = dir.path().join("hosts_ansi");
+
+    // UTF-16 LE with BOM (e.g., PowerShell Out-File)
+    let mut utf16_bytes = vec![0xFFu8, 0xFEu8];
+    for unit in "127.0.0.1\tutf16.local\r\n".encode_utf16() {
+        utf16_bytes.extend_from_slice(&unit.to_le_bytes());
+    }
+    fs::write(&utf16_path, utf16_bytes).unwrap();
+
+    // Non-UTF-8 byte (Windows-1252 copyright symbol 0xA9) in comment
+    let mut ansi_bytes = b"# Copyright ".to_vec();
+    ansi_bytes.push(0xA9);
+    ansi_bytes.extend_from_slice(b" Contoso\r\n127.0.0.1\tansi.local\r\n");
+    fs::write(&ansi_path, ansi_bytes).unwrap();
+
+    let service = AppService::new(utf16_path.clone(), dir.path().join("appdata"));
+
+    let loaded_utf16 = service
+        .load_hosts(Some(utf16_path))
+        .expect("load utf16 hosts");
+    assert_eq!(
+        entry_tuple(&loaded_utf16.document.nodes[0]),
+        Some((true, "127.0.0.1", "utf16.local", None))
+    );
+
+    let loaded_ansi = service
+        .load_hosts(Some(ansi_path))
+        .expect("load ansi hosts");
+    assert_eq!(
+        entry_tuple(&loaded_ansi.document.nodes[1]),
+        Some((true, "127.0.0.1", "ansi.local", None))
+    );
+}
+
+#[test]
+fn save_hosts_detects_system_hosts_with_forward_slashes_and_flushes_dns() {
+    let dir = TempDir::new("paths-match-slashes");
+    let sys_hosts = dir.path().join("hosts");
+    fs::write(&sys_hosts, "127.0.0.1\tlocalhost\r\n").unwrap();
+
+    let flusher = FakeFlusher::ok("Flushed");
+    let service = AppService::with_flusher(
+        sys_hosts.clone(),
+        dir.path().join("appdata"),
+        flusher.clone(),
+    );
+    let loaded = service.load_hosts(None).expect("load system hosts");
+
+    let forward_slash_path = PathBuf::from(sys_hosts.to_string_lossy().replace('\\', "/"));
+    let saved = service
+        .save_hosts(forward_slash_path, &loaded.document, None)
+        .expect("save with forward slashes");
+
+    assert!(saved.is_system_hosts);
+    assert_eq!(flusher.call_count(), 1);
+}
+
+#[test]
+fn save_hosts_rejects_newline_injection_in_blank_and_comment_nodes() {
+    let dir = TempDir::new("node-newline-injection");
+    let hosts_path = dir.path().join("hosts");
+    fs::write(&hosts_path, "127.0.0.1\tlocalhost\r\n").unwrap();
+
+    let service = AppService::new(hosts_path.clone(), dir.path().join("appdata"));
+    let doc = host_editor_lib::hosts::HostsDocument {
+        nodes: vec![
+            HostsNode::Comment {
+                raw: "# safe\r\n1.2.3.4 evil.com".to_string(),
+            },
+            HostsNode::Comment {
+                raw: "1.2.3.4 missing-hash.com".to_string(),
+            },
+            HostsNode::Blank {
+                raw: "1.2.3.4 not-blank.com".to_string(),
+            },
+        ],
+    };
+
+    let err = service
+        .save_hosts(hosts_path, &doc, Some(false))
+        .expect_err("expected validation failure for crafted Blank/Comment nodes");
+    match err {
+        SaveError::Validation { errors } => assert_eq!(errors.len(), 3),
+        other => panic!("expected SaveError::Validation, got {:?}", other),
+    }
+
+    let serialized = serialize_hosts(&doc);
+    assert_eq!(serialized.lines().count(), 3);
+    assert!(!serialized.contains("\n1.2.3.4 evil.com"));
+}
+
+#[test]
+fn udp_dns_resolver_falls_back_to_tcp_when_response_is_truncated() {
+    use host_editor_lib::dns::NativeDnsResolver;
+    use std::io::{Read, Write};
+    use std::net::{TcpListener, UdpSocket};
+    use std::thread;
+    use std::time::Duration;
+
+    let tcp_listener = TcpListener::bind("127.0.0.1:0").expect("bind mock tcp dns");
+    let addr = tcp_listener.local_addr().unwrap();
+    let udp_socket = UdpSocket::bind(addr).expect("bind mock udp dns on same port");
+    udp_socket
+        .set_read_timeout(Some(Duration::from_secs(3)))
+        .unwrap();
+
+    let handle = thread::spawn(move || {
+        // 1. Reply to UDP query with TC=1 (truncated) and 0 answers
+        let mut udp_buf = [0u8; 512];
+        let (len, client_addr) = udp_socket.recv_from(&mut udp_buf).expect("recv udp query");
+        let mut truncated_resp = Vec::new();
+        truncated_resp.extend_from_slice(&udp_buf[0..2]); // TX ID
+        truncated_resp.extend_from_slice(&0x8380u16.to_be_bytes()); // QR=1, TC=1, RD=1, RA=1
+        truncated_resp.extend_from_slice(&1u16.to_be_bytes()); // QDCOUNT=1
+        truncated_resp.extend_from_slice(&0u16.to_be_bytes()); // ANCOUNT=0
+        truncated_resp.extend_from_slice(&0u16.to_be_bytes()); // NSCOUNT=0
+        truncated_resp.extend_from_slice(&0u16.to_be_bytes()); // ARCOUNT=0
+        truncated_resp.extend_from_slice(&udp_buf[12..len]);
+        udp_socket.send_to(&truncated_resp, client_addr).unwrap();
+
+        // 2. Accept TCP fallback connection and return full A record
+        let (mut stream, _) = tcp_listener.accept().expect("accept tcp fallback");
+        stream
+            .set_read_timeout(Some(Duration::from_secs(3)))
+            .unwrap();
+        let mut len_buf = [0u8; 2];
+        stream.read_exact(&mut len_buf).expect("read tcp len");
+        let qlen = u16::from_be_bytes(len_buf) as usize;
+        let mut tcp_query = vec![0u8; qlen];
+        stream.read_exact(&mut tcp_query).expect("read tcp query");
+
+        let mut full_resp = Vec::new();
+        full_resp.extend_from_slice(&tcp_query[0..2]); // TX ID
+        full_resp.extend_from_slice(&0x8180u16.to_be_bytes()); // Standard response, NOERROR
+        full_resp.extend_from_slice(&1u16.to_be_bytes()); // QDCOUNT=1
+        full_resp.extend_from_slice(&1u16.to_be_bytes()); // ANCOUNT=1
+        full_resp.extend_from_slice(&0u16.to_be_bytes()); // NSCOUNT=0
+        full_resp.extend_from_slice(&0u16.to_be_bytes()); // ARCOUNT=0
+        full_resp.extend_from_slice(&tcp_query[12..]); // Question
+        full_resp.extend_from_slice(&[0xC0, 0x0C]); // Name pointer
+        full_resp.extend_from_slice(&1u16.to_be_bytes()); // TYPE=A
+        full_resp.extend_from_slice(&1u16.to_be_bytes()); // CLASS=IN
+        full_resp.extend_from_slice(&300u32.to_be_bytes()); // TTL=300
+        full_resp.extend_from_slice(&4u16.to_be_bytes()); // RDLENGTH=4
+        full_resp.extend_from_slice(&[198, 51, 100, 77]);
+
+        let resp_len = (full_resp.len() as u16).to_be_bytes();
+        stream.write_all(&resp_len).unwrap();
+        stream.write_all(&full_resp).unwrap();
+    });
+
+    let resolver = NativeDnsResolver::default();
+    let server = DnsServer {
+        id: "local-test-tcp-fallback".to_string(),
+        name: "Local TCP Fallback".to_string(),
+        protocol: DnsProtocol::UdpTcp,
+        endpoint: addr.to_string(),
+        builtin: false,
+    };
+
+    let records = resolver
+        .resolve_a("example.com", &server)
+        .expect("resolve via tcp fallback");
+    assert_eq!(records.len(), 1);
+    assert_eq!(records[0].ip, "198.51.100.77");
+    assert_eq!(records[0].ttl, 300);
+
+    handle.join().expect("mock dns server thread");
 }

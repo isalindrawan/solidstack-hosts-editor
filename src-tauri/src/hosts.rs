@@ -73,37 +73,6 @@ pub struct ParseRawResult {
     pub errors: Vec<RawSyntaxError>,
 }
 
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
-pub enum DedupRemovalReason {
-    ExactDuplicate,
-    SupersededIp,
-    DisabledShadow,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-pub struct DedupRemovedEntry {
-    pub entry: HostEntry,
-    pub reason: DedupRemovalReason,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-pub struct DedupGroup {
-    pub hostname: String,
-    pub survivor: HostEntry,
-    pub removed: Vec<DedupRemovedEntry>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-pub struct DedupPreview {
-    pub groups: Vec<DedupGroup>,
-    pub total_removed: usize,
-    pub document: HostsDocument,
-}
-
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash)]
 #[serde(rename_all = "lowercase")]
 pub enum IpFamily {
@@ -201,6 +170,15 @@ pub struct ResolveConflictsResult {
     pub removed_count: usize,
 }
 
+fn pick_survivor_index(nodes: &[HostsNode], indices: &[usize]) -> Option<usize> {
+    indices
+        .iter()
+        .rev()
+        .copied()
+        .find(|&idx| matches!(nodes.get(idx), Some(HostsNode::Entry(e)) if e.enabled))
+        .or_else(|| indices.last().copied())
+}
+
 pub fn preview_duplicates(document: &HostsDocument) -> DuplicatesPreview {
     let mut group_order: Vec<((String, String), Vec<usize>)> = Vec::new();
     let mut group_slots: HashMap<(String, String), usize> = HashMap::new();
@@ -228,12 +206,9 @@ pub fn preview_duplicates(document: &HostsDocument) -> DuplicatesPreview {
             continue;
         }
 
-        let survivor_idx = indices
-            .iter()
-            .rev()
-            .copied()
-            .find(|&idx| matches!(&document.nodes[idx], HostsNode::Entry(e) if e.enabled))
-            .unwrap_or_else(|| *indices.last().unwrap());
+        let Some(survivor_idx) = pick_survivor_index(&document.nodes, &indices) else {
+            continue;
+        };
 
         let survivor = match &document.nodes[survivor_idx] {
             HostsNode::Entry(entry) => entry.clone(),
@@ -327,12 +302,9 @@ pub fn preview_conflicts(document: &HostsDocument) -> ConflictsPreview {
 
         total_conflicting_entries += indices.len();
 
-        let default_idx = indices
-            .iter()
-            .rev()
-            .copied()
-            .find(|&idx| matches!(&document.nodes[idx], HostsNode::Entry(e) if e.enabled))
-            .unwrap_or_else(|| *indices.last().unwrap());
+        let Some(default_idx) = pick_survivor_index(&document.nodes, &indices) else {
+            continue;
+        };
 
         let default_canonical_ip = match &document.nodes[default_idx] {
             HostsNode::Entry(entry) => canonicalize_ip(&entry.ip).0,
@@ -341,12 +313,9 @@ pub fn preview_conflicts(document: &HostsDocument) -> ConflictsPreview {
 
         let mut options = Vec::with_capacity(ip_order.len());
         for (canonical_ip, ip_indices) in ip_order {
-            let rep_idx = ip_indices
-                .iter()
-                .rev()
-                .copied()
-                .find(|&idx| matches!(&document.nodes[idx], HostsNode::Entry(e) if e.enabled))
-                .unwrap_or_else(|| *ip_indices.last().unwrap());
+            let Some(rep_idx) = pick_survivor_index(&document.nodes, &ip_indices) else {
+                continue;
+            };
 
             let representative = match &document.nodes[rep_idx] {
                 HostsNode::Entry(entry) => entry.clone(),
@@ -435,123 +404,72 @@ pub fn resolve_conflicts(
     }
 }
 
-pub fn preview_deduplication(document: &HostsDocument) -> DedupPreview {
-    let mut group_order: Vec<(String, Vec<usize>)> = Vec::new();
-    let mut group_slots: HashMap<String, usize> = HashMap::new();
-
-    for (idx, node) in document.nodes.iter().enumerate() {
-        if let HostsNode::Entry(entry) = node {
-            let normalized = normalize_hostname(&entry.hostname);
-            if let Some(&slot) = group_slots.get(&normalized) {
-                group_order[slot].1.push(idx);
-            } else {
-                let slot = group_order.len();
-                group_slots.insert(normalized.clone(), slot);
-                group_order.push((normalized, vec![idx]));
-            }
-        }
-    }
-
-    let mut groups = Vec::new();
-    let mut removed_indices = HashSet::new();
-
-    for (hostname, indices) in group_order {
-        if indices.len() <= 1 {
-            continue;
-        }
-
-        let survivor_idx = indices
-            .iter()
-            .rev()
-            .copied()
-            .find(|&idx| matches!(&document.nodes[idx], HostsNode::Entry(e) if e.enabled))
-            .unwrap_or_else(|| *indices.last().unwrap());
-
-        let survivor = match &document.nodes[survivor_idx] {
-            HostsNode::Entry(entry) => entry.clone(),
-            _ => unreachable!("group indices only reference Entry nodes"),
-        };
-
-        let mut removed = Vec::with_capacity(indices.len() - 1);
-        for idx in indices {
-            if idx == survivor_idx {
-                continue;
-            }
-            removed_indices.insert(idx);
-            if let HostsNode::Entry(entry) = &document.nodes[idx] {
-                let reason = if survivor.enabled && !entry.enabled {
-                    DedupRemovalReason::DisabledShadow
-                } else if entry.ip.trim().eq_ignore_ascii_case(survivor.ip.trim()) {
-                    DedupRemovalReason::ExactDuplicate
-                } else {
-                    DedupRemovalReason::SupersededIp
-                };
-                removed.push(DedupRemovedEntry {
-                    entry: entry.clone(),
-                    reason,
-                });
-            }
-        }
-
-        groups.push(DedupGroup {
-            hostname,
-            survivor,
-            removed,
-        });
-    }
-
-    let kept_nodes = document
-        .nodes
-        .iter()
-        .enumerate()
-        .filter(|(idx, _)| !removed_indices.contains(idx))
-        .map(|(_, node)| node.clone())
-        .collect();
-
-    DedupPreview {
-        groups,
-        total_removed: removed_indices.len(),
-        document: HostsDocument { nodes: kept_nodes },
-    }
-}
-
 pub fn validate_document(document: &HostsDocument) -> Vec<ValidationError> {
     let mut errors = Vec::new();
 
-    for node in &document.nodes {
-        if let HostsNode::Entry(entry) = node {
-            let ip = entry.ip.trim();
-            if ip.is_empty() {
-                errors.push(ValidationError {
-                    entry_id: entry.id.clone(),
-                    field: ValidationField::Ip,
-                    message: "IP address is required.".to_string(),
-                });
-            } else if ip.parse::<IpAddr>().is_err() {
-                errors.push(ValidationError {
-                    entry_id: entry.id.clone(),
-                    field: ValidationField::Ip,
-                    message: format!("Invalid IP address '{}'.", ip),
-                });
+    for (idx, node) in document.nodes.iter().enumerate() {
+        match node {
+            HostsNode::Blank { raw } => {
+                if raw.contains('\r') || raw.contains('\n') || !raw.chars().all(char::is_whitespace)
+                {
+                    errors.push(ValidationError {
+                        entry_id: format!("node-{idx}"),
+                        field: ValidationField::Comment,
+                        message:
+                            "Blank line cannot contain non-whitespace characters or line breaks."
+                                .to_string(),
+                    });
+                }
             }
-
-            let hostname = entry.hostname.trim();
-            if hostname.is_empty() {
-                errors.push(ValidationError {
-                    entry_id: entry.id.clone(),
-                    field: ValidationField::Hostname,
-                    message: "Hostname is required.".to_string(),
-                });
-            } else if !is_valid_hostname(hostname) {
-                errors.push(ValidationError {
-                    entry_id: entry.id.clone(),
-                    field: ValidationField::Hostname,
-                    message: format!("Invalid hostname '{}'.", hostname),
-                });
+            HostsNode::Comment { raw } => {
+                if raw.contains('\r') || raw.contains('\n') {
+                    errors.push(ValidationError {
+                        entry_id: format!("node-{idx}"),
+                        field: ValidationField::Comment,
+                        message: "Comment line cannot contain line breaks.".to_string(),
+                    });
+                } else if !raw.trim_start().starts_with('#') {
+                    errors.push(ValidationError {
+                        entry_id: format!("node-{idx}"),
+                        field: ValidationField::Comment,
+                        message: "Comment line must start with '#'.".to_string(),
+                    });
+                }
             }
+            HostsNode::Entry(entry) => {
+                let ip = entry.ip.trim();
+                if ip.is_empty() {
+                    errors.push(ValidationError {
+                        entry_id: entry.id.clone(),
+                        field: ValidationField::Ip,
+                        message: "IP address is required.".to_string(),
+                    });
+                } else if ip.parse::<IpAddr>().is_err() {
+                    errors.push(ValidationError {
+                        entry_id: entry.id.clone(),
+                        field: ValidationField::Ip,
+                        message: format!("Invalid IP address '{}'.", ip),
+                    });
+                }
 
-            if let Some(comment) = entry.comment.as_deref() {
-                if comment.contains('\r') || comment.contains('\n') {
+                let hostname = entry.hostname.trim();
+                if hostname.is_empty() {
+                    errors.push(ValidationError {
+                        entry_id: entry.id.clone(),
+                        field: ValidationField::Hostname,
+                        message: "Hostname is required.".to_string(),
+                    });
+                } else if !is_valid_hostname(hostname) {
+                    errors.push(ValidationError {
+                        entry_id: entry.id.clone(),
+                        field: ValidationField::Hostname,
+                        message: format!("Invalid hostname '{}'.", hostname),
+                    });
+                }
+
+                if let Some(comment) = entry.comment.as_deref()
+                    && (comment.contains('\r') || comment.contains('\n'))
+                {
                     errors.push(ValidationError {
                         entry_id: entry.id.clone(),
                         field: ValidationField::Comment,
@@ -574,7 +492,9 @@ pub fn serialize_hosts(document: &HostsDocument) -> String {
     for node in &document.nodes {
         match node {
             HostsNode::Blank { raw } | HostsNode::Comment { raw } => {
-                out.push_str(raw);
+                for ch in raw.chars() {
+                    out.push(if ch == '\r' || ch == '\n' { ' ' } else { ch });
+                }
             }
             HostsNode::Entry(entry) => {
                 if !entry.enabled {
@@ -632,21 +552,24 @@ pub fn upsert_entry(
         .filter(|c| !c.is_empty())
         .map(ToString::to_string);
 
+    let (_, target_family) = canonicalize_ip(trimmed_ip);
     let mut matching_indices = Vec::new();
     let mut last_active_index = None;
 
     for (idx, node) in document.nodes.iter().enumerate() {
-        if let HostsNode::Entry(entry) = node {
-            if normalize_hostname(&entry.hostname) == normalized_host {
-                matching_indices.push(idx);
-                if entry.enabled {
-                    last_active_index = Some(idx);
-                }
+        if let HostsNode::Entry(entry) = node
+            && normalize_hostname(&entry.hostname) == normalized_host
+            && canonicalize_ip(&entry.ip).1 == target_family
+        {
+            matching_indices.push(idx);
+            if entry.enabled {
+                last_active_index = Some(idx);
             }
         }
     }
 
-    if matching_indices.is_empty() {
+    let Some(survivor_index) = last_active_index.or_else(|| matching_indices.last().copied())
+    else {
         let entry = HostEntry {
             id: next_entry_id(&document.nodes),
             enabled: true,
@@ -661,9 +584,8 @@ pub fn upsert_entry(
             action: UpsertAction::Added,
             removed_duplicates: 0,
         });
-    }
+    };
 
-    let survivor_index = last_active_index.unwrap_or_else(|| *matching_indices.last().unwrap());
     let removed_duplicates = matching_indices.len() - 1;
     let action = if last_active_index.is_some() {
         UpsertAction::Updated
@@ -690,9 +612,13 @@ pub fn upsert_entry(
         }
     }
 
+    let Some(entry) = updated_entry else {
+        return Err("Failed to locate matching host entry during upsert.".to_string());
+    };
+
     Ok(UpsertResult {
         document: HostsDocument { nodes: next_nodes },
-        entry: updated_entry.expect("survivor entry exists"),
+        entry,
         action,
         removed_duplicates,
     })

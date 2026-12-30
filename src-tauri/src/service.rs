@@ -1,15 +1,12 @@
 use crate::backup::{BackupContent, BackupEntry, BackupManager};
 use crate::dns::{
-    builtin_dns_servers, extract_hostname_from_input, validate_custom_dns_server, DnsLookupResult,
-    DnsResolver, DnsServer, NativeDnsResolver, DEFAULT_DNS_SERVER_ID,
+    DEFAULT_DNS_SERVER_ID, DnsLookupResult, DnsResolver, DnsServer, NativeDnsResolver,
+    builtin_dns_servers, extract_hostname_from_input, validate_custom_dns_server,
 };
 use crate::flusher::{DnsFlushResult, DnsFlusher, WindowsDnsFlusher};
 use crate::hosts::{
-    parse_hosts, parse_hosts_for_import, parse_raw_hosts, preview_conflicts,
-    preview_deduplication, preview_duplicates, resolve_conflicts, serialize_hosts, upsert_entry,
-    validate_document, ConflictResolutionChoice, ConflictsPreview, DedupPreview, DuplicatesPreview,
-    HostsDocument, HostsNode, ParseRawResult, RawSyntaxError, ResolveConflictsResult, UpsertResult,
-    ValidationError,
+    HostsDocument, HostsNode, RawSyntaxError, ValidationError, parse_hosts, parse_hosts_for_import,
+    serialize_hosts, validate_document,
 };
 use crate::settings::AppSettings;
 use serde::{Deserialize, Serialize};
@@ -117,7 +114,11 @@ impl AppService {
         let system_root = std::env::var_os("SystemRoot")
             .map(PathBuf::from)
             .unwrap_or_else(|| PathBuf::from(r"C:\Windows"));
-        let system_hosts_path = system_root.join("System32").join("drivers").join("etc").join("hosts");
+        let system_hosts_path = system_root
+            .join("System32")
+            .join("drivers")
+            .join("etc")
+            .join("hosts");
 
         let app_data_dir = std::env::var_os("LOCALAPPDATA")
             .map(PathBuf::from)
@@ -129,7 +130,7 @@ impl AppService {
 
     pub fn load_hosts(&self, path: Option<PathBuf>) -> Result<LoadedHosts, String> {
         let target = path.unwrap_or_else(|| self.system_hosts_path.clone());
-        let raw_text = fs::read_to_string(&target)
+        let raw_text = read_text_file_lossy(&target)
             .map_err(|e| format!("Failed to read hosts file '{}': {}", target.display(), e))?;
         let document = parse_hosts(&raw_text);
         let is_system_hosts = paths_match(&target, &self.system_hosts_path);
@@ -186,14 +187,6 @@ impl AppService {
         })
     }
 
-    pub fn serialize_hosts(&self, document: &HostsDocument) -> String {
-        serialize_hosts(document)
-    }
-
-    pub fn parse_raw_hosts(&self, raw_text: &str) -> ParseRawResult {
-        parse_raw_hosts(raw_text)
-    }
-
     pub fn export_hosts(
         &self,
         path: PathBuf,
@@ -223,7 +216,7 @@ impl AppService {
     }
 
     pub fn read_hosts_for_import(&self, path: PathBuf) -> Result<ImportHostsPreview, String> {
-        let raw_text = fs::read_to_string(&path)
+        let raw_text = read_text_file_lossy(&path)
             .map_err(|e| format!("Failed to read import file '{}': {}", path.display(), e))?;
         let parsed = parse_hosts_for_import(&raw_text);
         let entry_count = parsed
@@ -302,40 +295,6 @@ impl AppService {
                 message,
             },
         }
-    }
-
-    pub fn upsert_host_entry(
-        &self,
-        document: HostsDocument,
-        ip: String,
-        hostname: String,
-        comment: Option<String>,
-    ) -> Result<UpsertResult, String> {
-        upsert_entry(document, &ip, &hostname, comment.as_deref())
-    }
-
-    pub fn preview_deduplication(&self, document: &HostsDocument) -> DedupPreview {
-        preview_deduplication(document)
-    }
-
-    pub fn preview_duplicates(&self, document: &HostsDocument) -> DuplicatesPreview {
-        preview_duplicates(document)
-    }
-
-    pub fn preview_conflicts(&self, document: &HostsDocument) -> ConflictsPreview {
-        preview_conflicts(document)
-    }
-
-    pub fn resolve_conflicts(
-        &self,
-        document: &HostsDocument,
-        choices: &[ConflictResolutionChoice],
-    ) -> ResolveConflictsResult {
-        resolve_conflicts(document, choices)
-    }
-
-    pub fn list_dns_presets(&self) -> Vec<DnsServer> {
-        builtin_dns_servers()
     }
 
     fn resolve_authoritative_server(server: &DnsServer) -> Result<DnsServer, String> {
@@ -444,20 +403,23 @@ impl AppService {
 
             std::thread::scope(|scope| {
                 for _ in 0..worker_count {
-                    scope.spawn(|| loop {
-                        let idx = next_idx.fetch_add(1, Ordering::Relaxed);
-                        if idx >= to_resolve_ref.len() {
-                            break;
+                    scope.spawn(|| {
+                        loop {
+                            let idx = next_idx.fetch_add(1, Ordering::Relaxed);
+                            if idx >= to_resolve_ref.len() {
+                                break;
+                            }
+                            let (slot, ref input, ref hostname) = to_resolve_ref[idx];
+                            let lookup =
+                                self.resolve_hostname(input, hostname.clone(), active_server_ref);
+                            results_lock.lock().unwrap_or_else(|e| e.into_inner())[slot] =
+                                Some(lookup);
                         }
-                        let (slot, ref input, ref hostname) = to_resolve_ref[idx];
-                        let lookup =
-                            self.resolve_hostname(input, hostname.clone(), active_server_ref);
-                        results_lock.lock().unwrap()[slot] = Some(lookup);
                     });
                 }
             });
 
-            results = results_lock.into_inner().unwrap();
+            results = results_lock.into_inner().unwrap_or_else(|e| e.into_inner());
         }
 
         results.into_iter().flatten().collect()
@@ -520,10 +482,8 @@ impl AppService {
 
     pub fn save_settings(&self, settings: &AppSettings) -> Result<AppSettings, String> {
         let mut normalized = settings.clone();
-        let builtin_ids: HashSet<String> = builtin_dns_servers()
-            .into_iter()
-            .map(|s| s.id)
-            .collect();
+        let builtin_ids: HashSet<String> =
+            builtin_dns_servers().into_iter().map(|s| s.id).collect();
         let mut custom_ids = HashSet::new();
 
         for server in &mut normalized.custom_dns_servers {
@@ -557,7 +517,7 @@ impl AppService {
             .map_err(|e| format!("Failed to create settings directory: {}", e))?;
         let json = serde_json::to_string_pretty(&normalized)
             .map_err(|e| format!("Failed to serialize settings: {}", e))?;
-        fs::write(self.settings_path(), json)
+        write_file_safely(&self.settings_path(), json.as_bytes())
             .map_err(|e| format!("Failed to write settings: {}", e))?;
         Ok(normalized)
     }
@@ -598,11 +558,44 @@ fn write_file_safely(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     fs::write(path, bytes)
 }
 
+pub(crate) fn read_text_file_lossy(path: &Path) -> std::io::Result<String> {
+    let bytes = fs::read(path)?;
+    if let Some(rest) = bytes.strip_prefix(&[0xFF, 0xFE]) {
+        let units: Vec<u16> = rest
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|&c| u16::from_le_bytes(c))
+            .collect();
+        return Ok(String::from_utf16_lossy(&units));
+    }
+    if let Some(rest) = bytes.strip_prefix(&[0xFE, 0xFF]) {
+        let units: Vec<u16> = rest
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|&c| u16::from_be_bytes(c))
+            .collect();
+        return Ok(String::from_utf16_lossy(&units));
+    }
+    match String::from_utf8(bytes) {
+        Ok(text) => Ok(text),
+        Err(err) => Ok(String::from_utf8_lossy(err.as_bytes()).into_owned()),
+    }
+}
+
 fn paths_match(a: &Path, b: &Path) -> bool {
+    if let (Ok(ca), Ok(cb)) = (fs::canonicalize(a), fs::canonicalize(b)) {
+        return ca == cb;
+    }
+
     #[cfg(windows)]
     {
-        a.to_string_lossy()
-            .eq_ignore_ascii_case(&b.to_string_lossy())
+        let normalize = |p: &Path| {
+            let s = p.to_string_lossy().replace('/', "\\");
+            s.strip_prefix(r"\\?\").unwrap_or(&s).to_ascii_lowercase()
+        };
+        normalize(a) == normalize(b)
     }
     #[cfg(not(windows))]
     {

@@ -1,4 +1,5 @@
 use serde::{Deserialize, Serialize};
+use std::path::PathBuf;
 use std::process::Command;
 
 #[cfg(windows)]
@@ -6,6 +7,20 @@ use std::os::windows::process::CommandExt;
 
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+fn system_ipconfig_path() -> PathBuf {
+    #[cfg(windows)]
+    {
+        let system_root = std::env::var_os("SystemRoot")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from(r"C:\Windows"));
+        system_root.join("System32").join("ipconfig.exe")
+    }
+    #[cfg(not(windows))]
+    {
+        PathBuf::from("ipconfig")
+    }
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -23,7 +38,7 @@ pub struct WindowsDnsFlusher;
 
 impl DnsFlusher for WindowsDnsFlusher {
     fn flush_dns(&self) -> Result<String, String> {
-        let mut cmd = Command::new("ipconfig");
+        let mut cmd = Command::new(system_ipconfig_path());
         cmd.arg("/flushdns");
 
         #[cfg(windows)]

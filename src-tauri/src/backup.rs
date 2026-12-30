@@ -1,3 +1,4 @@
+use crate::service::read_text_file_lossy;
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -67,10 +68,14 @@ impl BackupManager {
             size_bytes,
         };
 
-        let meta_json = serde_json::to_string_pretty(&entry)
-            .map_err(|e| format!("Failed to serialize backup metadata: {}", e))?;
-        fs::write(&meta_path, meta_json)
-            .map_err(|e| format!("Failed to write backup metadata: {}", e))?;
+        let meta_json = serde_json::to_string_pretty(&entry).map_err(|e| {
+            let _ = fs::remove_file(&bak_path);
+            format!("Failed to serialize backup metadata: {}", e)
+        })?;
+        fs::write(&meta_path, meta_json).map_err(|e| {
+            let _ = fs::remove_file(&bak_path);
+            format!("Failed to write backup metadata: {}", e)
+        })?;
 
         self.prune_old_backups()?;
         Ok(Some(entry))
@@ -114,7 +119,7 @@ impl BackupManager {
             return Err(format!("Backup '{}' was not found.", backup_id));
         }
 
-        let raw_text = fs::read_to_string(&bak_path)
+        let raw_text = read_text_file_lossy(&bak_path)
             .map_err(|e| format!("Failed to read backup '{}': {}", backup_id, e))?;
         let backup = self.load_entry(backup_id, &bak_path);
 
@@ -136,10 +141,10 @@ impl BackupManager {
 
     fn load_entry(&self, id: &str, bak_path: &Path) -> BackupEntry {
         let meta_path = self.meta_path(id);
-        if let Ok(raw) = fs::read_to_string(&meta_path) {
-            if let Ok(parsed) = serde_json::from_str::<BackupEntry>(&raw) {
-                return parsed;
-            }
+        if let Ok(raw) = fs::read_to_string(&meta_path)
+            && let Ok(parsed) = serde_json::from_str::<BackupEntry>(&raw)
+        {
+            return parsed;
         }
 
         let size_bytes = fs::metadata(bak_path).map(|m| m.len()).unwrap_or(0);
@@ -192,8 +197,10 @@ fn format_utc_now() -> (String, String) {
     let second = secs_of_day % 60;
 
     let (year, month, day) = civil_from_days(days);
-    let file_stamp = format!("{year:04}{month:02}{day:02}-{hour:02}{minute:02}{second:02}-{millis:03}");
-    let iso_stamp = format!("{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}.{millis:03}Z");
+    let file_stamp =
+        format!("{year:04}{month:02}{day:02}-{hour:02}{minute:02}{second:02}-{millis:03}");
+    let iso_stamp =
+        format!("{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}.{millis:03}Z");
     (file_stamp, iso_stamp)
 }
 

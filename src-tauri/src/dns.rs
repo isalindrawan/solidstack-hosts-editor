@@ -1,8 +1,8 @@
 use crate::hosts::is_valid_hostname;
 use serde::{Deserialize, Serialize};
-use std::collections::hash_map::RandomState;
 use std::collections::HashSet;
-use std::hash::{BuildHasher, Hash, Hasher};
+use std::collections::hash_map::RandomState;
+use std::hash::BuildHasher;
 use std::io::{Read, Write};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpStream, ToSocketAddrs, UdpSocket};
 use std::time::{Duration, Instant};
@@ -12,15 +12,9 @@ const DEFAULT_DNS_TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_UDP_PACKET_SIZE: usize = 4096;
 
 fn random_tx_id() -> u16 {
-    let mut hasher = RandomState::new().build_hasher();
-    Instant::now().hash(&mut hasher);
-    let hash = hasher.finish();
+    let hash = RandomState::new().hash_one(Instant::now());
     let id = (hash as u16) ^ ((hash >> 16) as u16);
-    if id == 0 {
-        1
-    } else {
-        id
-    }
+    if id == 0 { 1 } else { id }
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -194,10 +188,10 @@ fn validate_udp_tcp_endpoint(endpoint: &str) -> Result<(), String> {
         return Ok(());
     }
 
-    if let Some(inner) = endpoint.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
-        if inner.parse::<Ipv6Addr>().is_ok() {
-            return Ok(());
-        }
+    if let Some(inner) = endpoint.strip_prefix('[').and_then(|s| s.strip_suffix(']'))
+        && inner.parse::<Ipv6Addr>().is_ok()
+    {
+        return Ok(());
     }
 
     Err(
@@ -316,10 +310,10 @@ pub fn decode_a_response(
     }
 
     let tx_id = u16::from_be_bytes([packet[0], packet[1]]);
-    if let Some(expected) = expected_tx_id {
-        if tx_id != expected {
-            return Err("DNS response transaction ID mismatch.".to_string());
-        }
+    if let Some(expected) = expected_tx_id
+        && tx_id != expected
+    {
+        return Err("DNS response transaction ID mismatch.".to_string());
     }
 
     let flags = u16::from_be_bytes([packet[2], packet[3]]);
@@ -427,12 +421,20 @@ pub trait DnsResolver: Send + Sync {
 #[derive(Debug, Clone)]
 pub struct NativeDnsResolver {
     timeout: Duration,
+    doh_agent: ureq::Agent,
 }
 
 impl Default for NativeDnsResolver {
     fn default() -> Self {
+        let timeout = DEFAULT_DNS_TIMEOUT;
+        // Reuse a single ureq Agent across lookups to keep TLS root certs and HTTP keep-alive pools warm.
+        let config = ureq::Agent::config_builder()
+            .timeout_global(Some(timeout))
+            .http_status_as_error(false)
+            .build();
         Self {
-            timeout: DEFAULT_DNS_TIMEOUT,
+            timeout,
+            doh_agent: config.into(),
         }
     }
 }
@@ -442,13 +444,8 @@ impl NativeDnsResolver {
         // RFC 8484 Section 4.1 recommends ID=0 for DoH queries to improve HTTP caching.
         let query = encode_a_query(hostname, 0)?;
 
-        let config = ureq::Agent::config_builder()
-            .timeout_global(Some(self.timeout))
-            .http_status_as_error(false)
-            .build();
-        let agent: ureq::Agent = config.into();
-
-        let mut response = agent
+        let mut response = self
+            .doh_agent
             .post(endpoint)
             .header("Content-Type", "application/dns-message")
             .header("Accept", "application/dns-message")
@@ -567,10 +564,10 @@ fn parse_dns_socket_addr(endpoint: &str) -> Result<SocketAddr, String> {
     if let Ok(ip) = trimmed.parse::<IpAddr>() {
         return Ok(SocketAddr::new(ip, 53));
     }
-    if let Some(inner) = trimmed.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
-        if let Ok(v6) = inner.parse::<Ipv6Addr>() {
-            return Ok(SocketAddr::new(IpAddr::V6(v6), 53));
-        }
+    if let Some(inner) = trimmed.strip_prefix('[').and_then(|s| s.strip_suffix(']'))
+        && let Ok(v6) = inner.parse::<Ipv6Addr>()
+    {
+        return Ok(SocketAddr::new(IpAddr::V6(v6), 53));
     }
     let with_port = if trimmed.contains(':') {
         trimmed.to_string()
