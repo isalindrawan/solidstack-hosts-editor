@@ -12,7 +12,7 @@ import {
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select } from "@/components/ui/select";
-import { BulkUrlPanel } from "@/BulkUrlPanel";
+import { BulkUrlPanel } from "@/components/dialogs/BulkUrlPanel";
 import type { DnsServer } from "@/types/dnsApi";
 import type { BulkReadyEntry } from "@/types/editorState";
 

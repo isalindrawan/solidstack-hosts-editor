@@ -7,9 +7,7 @@ import {
   useState,
   type FormEvent,
 } from "react";
-import { invoke } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { open, save } from "@tauri-apps/plugin-dialog";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { AppMenubar } from "@/components/AppMenubar";
@@ -25,7 +23,7 @@ import { ImportHostsDialog } from "@/components/dialogs/ImportHostsDialog";
 import { AboutDialog } from "@/components/dialogs/AboutDialog";
 import { RestoreBackupDialog } from "@/components/dialogs/RestoreBackupDialog";
 import { UnsavedChangesDialog } from "@/components/dialogs/UnsavedChangesDialog";
-import { DnsServersDialog } from "@/DnsServersDialog";
+import { DnsServersDialog } from "@/components/dialogs/DnsServersDialog";
 import {
   extractErrorMessage,
   isValidationSaveError,
@@ -46,22 +44,38 @@ import {
   sortEntries,
 } from "@/helpers/hostsFilters";
 import {
+  createBackup,
+  listBackups,
+  readBackup,
+  restoreBackup,
+} from "@/services/backupService";
+import {
+  flushDns,
+  listDnsPresets,
+  lookupDnsSingle,
+} from "@/services/dnsService";
+import {
+  exportHosts,
+  loadHosts,
+  openHostsFileDialog,
+  parseRawHosts,
+  previewConflicts,
+  previewDuplicates,
+  readHostsForImport,
+  resolveConflicts,
+  saveHosts,
+  saveHostsFileDialog,
+  serializeHosts,
+  upsertHostEntry,
+} from "@/services/hostsService";
+import { loadSettings, saveSettings } from "@/services/settingsService";
+import {
   BUILTIN_DNS_PRESETS,
   DEFAULT_DNS_SERVER_ID,
 } from "@/constants/dnsPresets";
 import { PAGE_SIZE } from "@/constants/editor";
-import type {
-  BackupContent,
-  BackupEntry,
-  RestoredBackup,
-} from "@/types/backupApi";
-import type {
-  DnsARecord,
-  DnsFlushResult,
-  DnsLookupResult,
-  DnsServer,
-  LookupMetadata,
-} from "@/types/dnsApi";
+import type { BackupContent, BackupEntry } from "@/types/backupApi";
+import type { DnsARecord, DnsServer, LookupMetadata } from "@/types/dnsApi";
 import type {
   BulkReadyEntry,
   DocumentHistory,
@@ -83,11 +97,7 @@ import type {
   HostsDocument,
   ImportHostsPreview,
   LoadedHosts,
-  ParseRawResult,
   RawSyntaxError,
-  ResolveConflictsResult,
-  SavedHosts,
-  UpsertResult,
   ValidationError,
 } from "@/types/hostsApi";
 import type { AppSettings, ThemePreference } from "@/types/settingsApi";
@@ -236,10 +246,7 @@ function App() {
   const loadHostsFile = useCallback(
     async (path?: string) => {
       try {
-        const loaded = await invoke<LoadedHosts>(
-          "load_hosts",
-          path ? { path } : undefined,
-        );
+        const loaded = await loadHosts(path);
         applyLoadedHosts(loaded);
       } catch (err) {
         setError(extractErrorMessage(err));
@@ -254,9 +261,9 @@ function App() {
     async function initialize() {
       const [hostsResult, settingsResult, presetsResult] =
         await Promise.allSettled([
-          invoke<LoadedHosts>("load_hosts"),
-          invoke<AppSettings>("load_settings"),
-          invoke<DnsServer[]>("list_dns_presets"),
+          loadHosts(),
+          loadSettings(),
+          listDnsPresets(),
         ]);
 
       if (!active) return;
@@ -377,11 +384,7 @@ function App() {
 
   const syncRawFromDocument = useCallback(async (doc: HostsDocument) => {
     try {
-      const serialized = normalizeLineEndings(
-        await invoke<string>("serialize_hosts", {
-          document: doc,
-        }),
-      );
+      const serialized = normalizeLineEndings(await serializeHosts(doc));
       setRawText(serialized);
       setRawBaselineText(serialized);
       setRawSyntaxErrors([]);
@@ -398,9 +401,7 @@ function App() {
       }
 
       try {
-        const parsed = await invoke<ParseRawResult>("parse_raw_hosts", {
-          rawText,
-        });
+        const parsed = await parseRawHosts(rawText);
         if (parsed.errors.length > 0) {
           setRawSyntaxErrors(parsed.errors);
           return null;
@@ -422,9 +423,7 @@ function App() {
     setSyncingView(true);
     try {
       const serialized = normalizeLineEndings(
-        await invoke<string>("serialize_hosts", {
-          document: history.present,
-        }),
+        await serializeHosts(history.present),
       );
       setRawText(serialized);
       setRawBaselineText(serialized);
@@ -506,11 +505,7 @@ function App() {
           return false;
         }
 
-        const saved = await invoke<SavedHosts>("save_hosts", {
-          path: targetPath,
-          document: docToSave,
-          flushDns: autoFlushDns,
-        });
+        const saved = await saveHosts(targetPath, docToSave, autoFlushDns);
         setFileMeta({
           path: saved.path,
           isSystemHosts: saved.isSystemHosts,
@@ -549,12 +544,8 @@ function App() {
 
   const performOpenDialog = useCallback(async () => {
     try {
-      const selected = await open({
-        multiple: false,
-        directory: false,
-        title: "Open Hosts File",
-      });
-      if (typeof selected === "string" && selected.length > 0) {
+      const selected = await openHostsFileDialog("Open Hosts File");
+      if (selected) {
         await loadHostsFile(selected);
       }
     } catch (err) {
@@ -573,11 +564,11 @@ function App() {
   const handleSaveAsClick = useCallback(async () => {
     if (!history || saving) return;
     try {
-      const selected = await save({
-        defaultPath: fileMeta?.path,
-        title: "Save Hosts File As",
-      });
-      if (typeof selected === "string" && selected.length > 0) {
+      const selected = await saveHostsFileDialog(
+        "Save Hosts File As",
+        fileMeta?.path,
+      );
+      if (selected) {
         await performSave(selected);
       }
     } catch (err) {
@@ -594,16 +585,13 @@ function App() {
     if (!docToExport) return;
 
     try {
-      const selected = await save({
-        defaultPath: "hosts.txt",
-        title: "Export Hosts File",
-      });
-      if (typeof selected !== "string" || selected.length === 0) return;
+      const selected = await saveHostsFileDialog(
+        "Export Hosts File",
+        "hosts.txt",
+      );
+      if (!selected) return;
 
-      const exportedPath = await invoke<string>("export_hosts", {
-        path: selected,
-        document: docToExport,
-      });
+      const exportedPath = await exportHosts(selected, docToExport);
       setStatusNotice({
         kind: "success",
         message: `Exported hosts file to ${exportedPath}.`,
@@ -621,9 +609,7 @@ function App() {
     if (!fileMeta || backingUp || saving) return;
     setBackingUp(true);
     try {
-      const backup = await invoke<BackupEntry>("create_backup", {
-        path: fileMeta.path,
-      });
+      const backup = await createBackup(fileMeta.path);
       setStatusNotice({
         kind: "success",
         message: `Backup created: ${backup.id}`,
@@ -646,17 +632,10 @@ function App() {
     if (!synced) return;
 
     try {
-      const selected = await open({
-        multiple: false,
-        directory: false,
-        title: "Import Hosts File",
-      });
-      if (typeof selected !== "string" || selected.length === 0) return;
+      const selected = await openHostsFileDialog("Import Hosts File");
+      if (!selected) return;
 
-      const preview = await invoke<ImportHostsPreview>(
-        "read_hosts_for_import",
-        { path: selected },
-      );
+      const preview = await readHostsForImport(selected);
       setImportPreview(preview);
     } catch (err) {
       setStatusNotice({
@@ -702,7 +681,7 @@ function App() {
     setLoadingPreview(true);
     setRestoreError(null);
     try {
-      const content = await invoke<BackupContent>("read_backup", { backupId });
+      const content = await readBackup(backupId);
       if (backupPreviewReqIdRef.current !== reqId) return;
       setBackupPreview(content);
     } catch (err) {
@@ -724,7 +703,7 @@ function App() {
     setBackupPreview(null);
     setSelectedBackupId(null);
     try {
-      const list = await invoke<BackupEntry[]>("list_backups");
+      const list = await listBackups();
       setBackups(list);
       setLoadingBackups(false);
       if (list.length > 0) {
@@ -885,7 +864,7 @@ function App() {
 
   async function persistSettings(next: AppSettings) {
     try {
-      await invoke<AppSettings>("save_settings", { settings: next });
+      await saveSettings(next);
     } catch {
       // Setting still applies in-memory even if persisting settings fails.
     }
@@ -930,13 +909,11 @@ function App() {
       : DEFAULT_DNS_SERVER_ID;
 
     try {
-      const saved = await invoke<AppSettings>("save_settings", {
-        settings: {
-          theme: themePreference,
-          autoFlushDns,
-          selectedDnsServerId: nextSelectedId,
-          customDnsServers: nextCustomServers,
-        },
+      const saved = await saveSettings({
+        theme: themePreference,
+        autoFlushDns,
+        selectedDnsServerId: nextSelectedId,
+        customDnsServers: nextCustomServers,
       });
       setCustomDnsServers(saved?.customDnsServers ?? nextCustomServers);
       setSelectedDnsServerId(saved?.selectedDnsServerId ?? nextSelectedId);
@@ -950,7 +927,7 @@ function App() {
     if (flushingDns) return;
     setFlushingDns(true);
     try {
-      const result = await invoke<DnsFlushResult>("flush_dns");
+      const result = await flushDns();
       setStatusNotice({
         kind: result.success ? "success" : "error",
         message: result.message,
@@ -970,9 +947,7 @@ function App() {
     setRestoringBackup(true);
     setRestoreError(null);
     try {
-      const restored = await invoke<RestoredBackup>("restore_backup", {
-        backupId: selectedBackupId,
-      });
+      const restored = await restoreBackup(selectedBackupId);
       applyLoadedHosts(restored);
       setIsRestoreOpen(false);
       if (restored.flushResult) {
@@ -1000,12 +975,12 @@ function App() {
   ): Promise<boolean> {
     if (!history) return false;
     try {
-      const result = await invoke<UpsertResult>("upsert_host_entry", {
-        document: history.present,
-        ip: record.ip,
+      const result = await upsertHostEntry(
+        history.present,
+        record.ip,
         hostname,
-        comment: null,
-      });
+        null,
+      );
       commitDocument(result.document);
       setLookupMetaByEntryId((prev) => ({
         ...prev,
@@ -1096,12 +1071,12 @@ function App() {
       const resolvedAt = new Date().toISOString();
 
       for (const item of items) {
-        const result = await invoke<UpsertResult>("upsert_host_entry", {
-          document: nextDoc,
-          ip: item.record.ip,
-          hostname: item.hostname,
-          comment: null,
-        });
+        const result = await upsertHostEntry(
+          nextDoc,
+          item.record.ip,
+          item.hostname,
+          null,
+        );
         nextDoc = result.document;
         if (result.action === "added") {
           added += 1;
@@ -1154,10 +1129,7 @@ function App() {
     setUrlLookupLoading(true);
     setUrlLookupError(null);
     try {
-      const result = await invoke<DnsLookupResult>("lookup_dns_single", {
-        input: trimmed,
-        server: selectedDnsServer,
-      });
+      const result = await lookupDnsSingle(trimmed, selectedDnsServer);
 
       if (result.error || result.records.length === 0) {
         setUrlLookupError(
@@ -1206,10 +1178,7 @@ function App() {
     setRelookupEntryId(entry.id);
     setFeedbackBanner(null);
     try {
-      const result = await invoke<DnsLookupResult>("lookup_dns_single", {
-        input: entry.hostname,
-        server: selectedDnsServer,
-      });
+      const result = await lookupDnsSingle(entry.hostname, selectedDnsServer);
 
       if (result.error || result.records.length === 0) {
         setFeedbackBanner({
@@ -1259,9 +1228,7 @@ function App() {
     setCleanupNotice(null);
     setLoadingDuplicates(true);
     try {
-      const preview = await invoke<DuplicatesPreview>("preview_duplicates", {
-        document: history.present,
-      });
+      const preview = await previewDuplicates(history.present);
       if (preview.totalRemoved === 0) {
         setCleanupNotice("No exact duplicates found.");
       } else {
@@ -1286,9 +1253,7 @@ function App() {
     setCleanupNotice(null);
     setLoadingConflicts(true);
     try {
-      const preview = await invoke<ConflictsPreview>("preview_conflicts", {
-        document: history.present,
-      });
+      const preview = await previewConflicts(history.present);
       if (preview.groups.length === 0) {
         setCleanupNotice("No IP conflicts found.");
       } else {
@@ -1306,10 +1271,7 @@ function App() {
   ) {
     if (!history) return;
     try {
-      const result = await invoke<ResolveConflictsResult>("resolve_conflicts", {
-        document: history.present,
-        choices,
-      });
+      const result = await resolveConflicts(history.present, choices);
       commitDocument(result.document);
       setConflictsPreview(null);
       setStatusNotice({
@@ -1335,12 +1297,12 @@ function App() {
     setSubmittingAdd(true);
     setAddError(null);
     try {
-      const result = await invoke<UpsertResult>("upsert_host_entry", {
-        document: history.present,
-        ip: trimmedIp,
-        hostname: trimmedHostname,
-        comment: addComment.trim() || null,
-      });
+      const result = await upsertHostEntry(
+        history.present,
+        trimmedIp,
+        trimmedHostname,
+        addComment.trim() || null,
+      );
       commitDocument(result.document);
       setIsAddOpen(false);
     } catch (err) {

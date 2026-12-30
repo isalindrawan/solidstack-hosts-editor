@@ -1,5 +1,4 @@
 import { useMemo, useRef, useState, type FormEvent } from "react";
-import { invoke } from "@tauri-apps/api/core";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -7,6 +6,7 @@ import { Label } from "@/components/ui/label";
 import { Select } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
 import { extractErrorMessage } from "@/helpers/errorUtils";
+import { lookupDnsBulk, lookupDnsSingle } from "@/services/dnsService";
 import type { DnsLookupResult, DnsServer } from "@/types/dnsApi";
 import type { BulkReadyEntry } from "@/types/editorState";
 
@@ -92,10 +92,7 @@ export function BulkUrlPanel({
     setError(null);
     try {
       const inputs = bulkInput.split(/\r?\n/);
-      const results = await invoke<DnsLookupResult[]>("lookup_dns_bulk", {
-        inputs,
-        server: selectedDnsServer,
-      });
+      const results = await lookupDnsBulk(inputs, selectedDnsServer);
       if (lookupGenRef.current !== gen) return;
       setRows(
         results.map((result) => ({
@@ -139,10 +136,10 @@ export function BulkUrlPanel({
     );
 
     try {
-      const next = await invoke<DnsLookupResult>("lookup_dns_single", {
-        input: target.result.input,
-        server: selectedDnsServer,
-      });
+      const next = await lookupDnsSingle(
+        target.result.input,
+        selectedDnsServer,
+      );
       if (lookupGenRef.current !== gen) return;
       setRows((prev) =>
         prev.map((row, i) =>
