@@ -3374,7 +3374,12 @@ describe("App (v2 Redesign: Export, Backup, Import, Resolve Conflicts & Guardrai
     fireEvent.click(screen.getByRole("button", { name: /^undo$/i }));
     expect(screen.queryByText("imported.local")).not.toBeInTheDocument();
 
-    // Import -> Replace
+    // Import -> Replace while entry-1 is selected & being edited inline -> must clear stale editDraft & selectedIds
+    fireEvent.click(screen.getByRole("checkbox", { name: /select localhost/i }));
+    fireEvent.click(screen.getByRole("button", { name: /edit localhost/i }));
+    expect(screen.getByLabelText(/edit ip address/i)).toBeInTheDocument();
+    expect(screen.getByRole("region", { name: /bulk actions/i })).toBeInTheDocument();
+
     fireEvent.click(screen.getByRole("button", { name: /^import$/i }));
     const dialog2 = await screen.findByRole("dialog", {
       name: /import hosts file/i,
@@ -3382,6 +3387,8 @@ describe("App (v2 Redesign: Export, Backup, Import, Resolve Conflicts & Guardrai
     fireEvent.click(within(dialog2).getByRole("button", { name: /replace/i }));
     expect(await screen.findByText("imported.local")).toBeInTheDocument();
     expect(screen.queryByText("localhost")).not.toBeInTheDocument();
+    expect(screen.queryByLabelText(/edit ip address/i)).not.toBeInTheDocument();
+    expect(screen.queryByRole("region", { name: /bulk actions/i })).not.toBeInTheDocument();
     expect(screen.getByText(SYSTEM_HOSTS_PATH)).toBeInTheDocument();
   });
 

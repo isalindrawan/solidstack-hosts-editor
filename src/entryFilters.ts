@@ -46,7 +46,25 @@ function parseIpv4Canonical(trimmed: string): string | null {
 
 function parseIpv6Canonical(trimmed: string): string | null {
   if (!trimmed.includes(":")) return null;
-  const doubleColonParts = trimmed.split("::");
+
+  let working = trimmed;
+  let embeddedIpv4Groups: [number, number] | null = null;
+  const lastColon = working.lastIndexOf(":");
+  if (lastColon !== -1 && working.slice(lastColon + 1).includes(".")) {
+    const v4Canonical = parseIpv4Canonical(working.slice(lastColon + 1));
+    if (v4Canonical === null) return null;
+    const octets = v4Canonical.split(".").map(Number);
+    embeddedIpv4Groups = [
+      (octets[0] << 8) | octets[1],
+      (octets[2] << 8) | octets[3],
+    ];
+    working =
+      lastColon > 0 && working[lastColon - 1] === ":"
+        ? working.slice(0, lastColon + 1)
+        : working.slice(0, lastColon);
+  }
+
+  const doubleColonParts = working.split("::");
   if (doubleColonParts.length > 2) return null;
 
   const leftRaw = doubleColonParts[0] ? doubleColonParts[0].split(":") : [];
@@ -62,18 +80,39 @@ function parseIpv6Canonical(trimmed: string): string | null {
     return null;
   }
 
+  const totalTargetGroups = embeddedIpv4Groups ? 6 : 8;
   let groups: number[];
   if (doubleColonParts.length === 1) {
-    if (leftRaw.length !== 8) return null;
+    if (leftRaw.length !== totalTargetGroups) return null;
     groups = leftRaw.map((g) => parseInt(g, 16));
   } else {
-    const missing = 8 - (leftRaw.length + rightRaw.length);
+    const missing = totalTargetGroups - (leftRaw.length + rightRaw.length);
     if (missing < 1) return null;
     groups = [
       ...leftRaw.map((g) => parseInt(g, 16)),
       ...Array<number>(missing).fill(0),
       ...rightRaw.map((g) => parseInt(g, 16)),
     ];
+  }
+
+  if (embeddedIpv4Groups) {
+    groups.push(embeddedIpv4Groups[0], embeddedIpv4Groups[1]);
+  }
+
+  // Match Rust std::net::Ipv6Addr::fmt for IPv4-mapped addresses (::ffff:a.b.c.d)
+  if (
+    groups[0] === 0 &&
+    groups[1] === 0 &&
+    groups[2] === 0 &&
+    groups[3] === 0 &&
+    groups[4] === 0 &&
+    groups[5] === 0xffff
+  ) {
+    const a = (groups[6] >> 8) & 0xff;
+    const b = groups[6] & 0xff;
+    const c = (groups[7] >> 8) & 0xff;
+    const d = groups[7] & 0xff;
+    return `::ffff:${a}.${b}.${c}.${d}`;
   }
 
   // RFC 5952: compress longest run of >= 2 zero groups

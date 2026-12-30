@@ -41,6 +41,14 @@ describe("entryFilters (split duplicates & conflicts + import merge)", () => {
       canonicalIp: "fe80::1",
       family: "ipv6",
     });
+    expect(canonicalizeIp("::ffff:192.0.2.1")).toEqual({
+      canonicalIp: "::ffff:192.0.2.1",
+      family: "ipv6",
+    });
+    expect(canonicalizeIp("0:0:0:0:0:ffff:c000:0201")).toEqual({
+      canonicalIp: "::ffff:192.0.2.1",
+      family: "ipv6",
+    });
 
     const entries = [
       makeEntry("entry-1", "127.0.0.1", "localhost"),

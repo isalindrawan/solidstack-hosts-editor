@@ -742,6 +742,7 @@ function App() {
 
   const handleConfirmImportMerge = useCallback(() => {
     if (!history || !importPreview) return;
+    setEditDraft(null);
     const merged = mergeImportedDocument(history.present, importPreview.document);
     commitDocument(merged);
     if (viewMode === "raw") {
@@ -756,6 +757,8 @@ function App() {
 
   const handleConfirmImportReplace = useCallback(() => {
     if (!history || !importPreview) return;
+    setEditDraft(null);
+    setSelectedIds(new Set());
     commitDocument(importPreview.document);
     if (viewMode === "raw") {
       void syncRawFromDocument(importPreview.document);
