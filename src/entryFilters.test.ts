@@ -2,9 +2,11 @@ import { describe, expect, it } from "vitest";
 import {
   canonicalizeIp,
   computeFilterCounts,
+  cycleSortState,
   filterEntries,
   getEntryIssueFlagsMap,
   mergeImportedDocument,
+  sortEntries,
 } from "./entryFilters";
 import type { HostEntry, HostsDocument } from "./types";
 
@@ -116,5 +118,69 @@ describe("entryFilters (split duplicates & conflicts + import merge)", () => {
       .filter((n): n is HostEntry => n.kind === "entry")
       .map((e) => e.id);
     expect(entryIds).toEqual(["entry-1", "entry-10", "entry-11", "entry-12"]);
+  });
+
+  it("cycles sort state asc -> desc -> null and resets to asc on a new column", () => {
+    const s1 = cycleSortState(null, "hostname");
+    expect(s1).toEqual({ column: "hostname", direction: "asc" });
+
+    const s2 = cycleSortState(s1, "hostname");
+    expect(s2).toEqual({ column: "hostname", direction: "desc" });
+
+    expect(cycleSortState(s2, "hostname")).toBeNull();
+    expect(cycleSortState(s2, "ip")).toEqual({
+      column: "ip",
+      direction: "asc",
+    });
+  });
+
+  it("sorts IPv4 numerically before IPv6, keeps empty comments last, and preserves file order when null", () => {
+    const entries = [
+      makeEntry("entry-1", "192.168.1.1", "z.local", false, null),
+      makeEntry("entry-2", "10.0.0.10", "Beta.local", true, "zeta"),
+      makeEntry("entry-3", "::1", "localhost", true, "  "),
+      makeEntry("entry-4", "10.0.0.2", "alpha.local", true, "Alpha"),
+    ];
+
+    expect(sortEntries(entries, null).map((e) => e.id)).toEqual([
+      "entry-1",
+      "entry-2",
+      "entry-3",
+      "entry-4",
+    ]);
+
+    expect(
+      sortEntries(entries, { column: "ip", direction: "asc" }).map((e) => e.ip),
+    ).toEqual(["10.0.0.2", "10.0.0.10", "192.168.1.1", "::1"]);
+
+    expect(
+      sortEntries(entries, { column: "ip", direction: "desc" }).map(
+        (e) => e.ip,
+      ),
+    ).toEqual(["::1", "192.168.1.1", "10.0.0.10", "10.0.0.2"]);
+
+    expect(
+      sortEntries(entries, { column: "hostname", direction: "asc" }).map(
+        (e) => e.hostname,
+      ),
+    ).toEqual(["alpha.local", "Beta.local", "localhost", "z.local"]);
+
+    expect(
+      sortEntries(entries, { column: "status", direction: "asc" }).map(
+        (e) => e.id,
+      ),
+    ).toEqual(["entry-2", "entry-3", "entry-4", "entry-1"]);
+
+    expect(
+      sortEntries(entries, { column: "comment", direction: "asc" }).map(
+        (e) => e.id,
+      ),
+    ).toEqual(["entry-4", "entry-2", "entry-1", "entry-3"]);
+
+    expect(
+      sortEntries(entries, { column: "comment", direction: "desc" }).map(
+        (e) => e.id,
+      ),
+    ).toEqual(["entry-2", "entry-4", "entry-1", "entry-3"]);
   });
 });

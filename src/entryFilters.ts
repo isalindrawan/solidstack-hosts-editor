@@ -285,3 +285,97 @@ export function mergeImportedDocument(
     nodes: [...current.nodes, ...reIdImported],
   };
 }
+
+export type SortColumn = "status" | "ip" | "hostname" | "comment";
+
+export type SortDirection = "asc" | "desc";
+
+export type SortState = {
+  column: SortColumn;
+  direction: SortDirection;
+} | null;
+
+export function cycleSortState(
+  current: SortState,
+  column: SortColumn,
+): SortState {
+  if (!current || current.column !== column) {
+    return { column, direction: "asc" };
+  }
+  if (current.direction === "asc") {
+    return { column, direction: "desc" };
+  }
+  return null;
+}
+
+function ipv4ToUint32(canonicalIpv4: string): number {
+  const parts = canonicalIpv4.split(".").map(Number);
+  return (
+    ((parts[0] << 24) | (parts[1] << 16) | (parts[2] << 8) | parts[3]) >>> 0
+  );
+}
+
+function ipFamilyRank(family: IpFamily): number {
+  if (family === "ipv4") return 0;
+  if (family === "ipv6") return 1;
+  return 2;
+}
+
+function compareIps(a: string, b: string): number {
+  const parsedA = canonicalizeIp(a);
+  const parsedB = canonicalizeIp(b);
+  const familyDiff =
+    ipFamilyRank(parsedA.family) - ipFamilyRank(parsedB.family);
+  if (familyDiff !== 0) return familyDiff;
+  if (parsedA.family === "ipv4" && parsedB.family === "ipv4") {
+    return ipv4ToUint32(parsedA.canonicalIp) - ipv4ToUint32(parsedB.canonicalIp);
+  }
+  return parsedA.canonicalIp.localeCompare(parsedB.canonicalIp);
+}
+
+export function sortEntries(
+  entries: HostEntry[],
+  sortState: SortState,
+): HostEntry[] {
+  if (!sortState) return entries;
+
+  const { column, direction } = sortState;
+  const dir = direction === "asc" ? 1 : -1;
+
+  return entries
+    .map((entry, index) => ({ entry, index }))
+    .sort((left, right) => {
+      const a = left.entry;
+      const b = right.entry;
+      let cmp = 0;
+
+      if (column === "status") {
+        // Active (enabled: true) before Disabled (enabled: false) in ascending order
+        cmp = (a.enabled === b.enabled ? 0 : a.enabled ? -1 : 1) * dir;
+      } else if (column === "ip") {
+        cmp = compareIps(a.ip, b.ip) * dir;
+      } else if (column === "hostname") {
+        cmp =
+          normalizeHostname(a.hostname).localeCompare(
+            normalizeHostname(b.hostname),
+          ) * dir;
+      } else if (column === "comment") {
+        const ca = (a.comment ?? "").trim().toLowerCase();
+        const cb = (b.comment ?? "").trim().toLowerCase();
+        const aEmpty = ca.length === 0;
+        const bEmpty = cb.length === 0;
+        if (aEmpty && bEmpty) {
+          cmp = 0;
+        } else if (aEmpty) {
+          return 1;
+        } else if (bEmpty) {
+          return -1;
+        } else {
+          cmp = ca.localeCompare(cb) * dir;
+        }
+      }
+
+      return cmp !== 0 ? cmp : left.index - right.index;
+    })
+    .map((item) => item.entry);
+}
